@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 
@@ -24,6 +25,8 @@ from workflow1.units import (
 )
 from tool.feishu import BitableService
 from tool.diagnostics import stage_diagnostics
+
+logger = logging.getLogger(__name__)
 
 
 def ai_key(target_date: date, log_id: str) -> str:
@@ -318,6 +321,17 @@ class HumanEvaluationRepository:
                                    time.min, SHANGHAI)
         return start <= submitted < end
 
+    def submitted_at(self, record: dict) -> datetime | None:
+        """该条问卷记录的评价时间，用于「同一单元多条取最新」的裁决。
+
+        与 ``_within_window`` 使用同一个时间口径（评价时间，缺省时退回记录
+        创建/修改时间），保证"落在窗口内"和"谁更新"两处判断不会打架。
+        """
+        field = self._record_table(record).fields.get("evaluated_at")
+        if not field:
+            return None
+        return record_submission_time(record, field)
+
     def for_date(self, snapshot: DailySnapshot) -> list[dict]:
         records = [{**record, "_table_id": table.table_id}
                    for table in self.tables.values()
@@ -355,7 +369,7 @@ class HumanEvaluationRepository:
         else:
             authors = set(references(values.get(f["submitted_by"])))
             original = scalar(values.get(f.get("source_log", ""))).strip()
-            matches = []
+            candidates = []
             for unit in snapshot.evaluation_units.values():
                 person = people.get(unit.person_id)
                 evaluator = people.get(unit.evaluator_id)
@@ -365,11 +379,24 @@ class HumanEvaluationRepository:
                     continue
                 if not self._matches_author(authors, evaluator):
                     continue
-                if original and logs[unit.log_id].content().strip() != original:
-                    continue
                 if evaluation_table_for(unit, snapshot.organization) != table_name:
                     continue
-                matches.append(unit)
+                candidates.append(unit)
+            matches = candidates
+            if original and candidates:
+                exact = [unit for unit in candidates
+                         if logs[unit.log_id].content().strip() == original]
+                if exact:
+                    matches = exact
+                else:
+                    # 「日志原文」是带 TODAY() 的 Lookup，跨天后会指向当天
+                    # 的 AI 评价而不是本行评价的日志。它只能当线索，不能
+                    # 当硬条件，否则历史行会被静默丢掉（11-08 事故即如此）。
+                    logger.warning(
+                        "workflow1_source_log_lookup_stale evaluation_id=%s "
+                        "record_id=%s candidates=%s",
+                        evaluation_id, record.get("record_id", ""),
+                        ",".join(unit.log_id for unit in candidates))
             if not matches:
                 return None
         if len(matches) != 1:

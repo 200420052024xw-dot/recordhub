@@ -46,6 +46,7 @@ class OrganizationRepository:
 
     def load(self) -> Organization:
         departments, persons = self._read_organization()
+        self._fill_backbone_open_ids(persons)
         anomalies = self._find_anomalies(departments, persons)
         team_leaders = [person.person_id for person in persons if person.role == "团队负责人"]
         return Organization(
@@ -354,6 +355,48 @@ class OrganizationRepository:
             anomalies.append(f"{label} 的直属上级不存在")
         return anomalies
 
+    @staticmethod
+    def _is_backbone(person) -> bool:
+        """规则：只要在任一部门出现骨干角色，就视为骨干。"""
+        return person.role == "骨干学生" or any(
+            item.role == "骨干学生" for item in person.membership_list())
+
+    def _fill_backbone_open_ids(self, persons) -> None:
+        """全局角色是基层、但跨部门关系里任骨干的人，第一轮手机号解析会被
+        「role != 基层学生」过滤漏掉（他们的骨干身份只在 person_departments 里）。
+        按「出现骨干一次就需要 OpenID」的规则，这里用手机号补一次解析。
+        """
+        if self.use_person_field_ids:
+            return
+        targets = [person for person in persons
+                   if person.active and not person.open_id and person.mobile
+                   and self._is_backbone(person)]
+        if not targets:
+            return
+        resolved: dict[str, str] = {}
+        mobiles = [person.mobile for person in targets]
+        for offset in range(0, len(mobiles), 50):
+            for user in self.contacts.batch_get_ids(
+                mobiles=mobiles[offset:offset + 50], user_id_type="open_id"
+            ):
+                mobile = str(user.get("mobile") or "").strip()
+                open_id = str(user.get("user_id") or "").strip()
+                if mobile and open_id:
+                    resolved[mobile] = open_id
+        for person in targets:
+            open_id = resolved.get(person.mobile)
+            if open_id:
+                person.open_id = open_id
+
+    @classmethod
+    def backbone_missing_open_id(cls, persons) -> list:
+        """规则：在任一部门出现骨干角色就需要 OpenID；纯基层不要求。
+
+        这是提醒而不是阻塞项：新生可能还在等飞书账号，不能因此停掉当日流程。
+        """
+        return [person for person in persons
+                if person.active and not person.open_id and cls._is_backbone(person)]
+
 
 class OrganizationCache:
     """Persisted organization master copy.
@@ -382,11 +425,18 @@ class OrganizationCache:
         with self._lock:
             organization = self.repository.load()
             self.store.save_cache(self.CACHE_KEY, organization.model_dump(mode="json"))
+            missing = OrganizationRepository.backbone_missing_open_id(organization.persons)
             logger.info(
-                "organization_cache_refreshed persons=%d memberships=%d departments=%d anomalies=%d",
+                "organization_cache_refreshed persons=%d memberships=%d departments=%d "
+                "anomalies=%d backbone_missing_open_id=%d",
                 len(organization.persons),
                 sum(len(person.membership_list()) for person in organization.persons),
-                len(organization.departments), len(organization.anomalies))
+                len(organization.departments), len(organization.anomalies), len(missing))
+            if missing:
+                logger.warning(
+                    "organization_backbone_missing_open_id count=%d persons=%s",
+                    len(missing),
+                    "、".join(f"{person.name}（{person.person_id}）" for person in missing))
             return organization
 
     @staticmethod

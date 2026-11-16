@@ -114,7 +114,7 @@ def build_runtime(settings: AppSettings) -> Runtime:
         organization_cache
     )
     prompt_service = PromptService(
-        infrastructure.llm, max_attempts=1
+        infrastructure.llm, max_attempts=settings.llm_max_attempts
     )
     prompt_repository = PromptRepository(
         bitable=infrastructure.bitable, tables=tables, store=store,

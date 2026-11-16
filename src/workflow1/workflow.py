@@ -5,17 +5,18 @@ from __future__ import annotations
 import logging
 import threading
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from data import FileStateStore, utc_now
-from data.repositories import LogRepository, OrganizationCache
+from data.repositories import LogRepository, OrganizationCache, OrganizationRepository
 from workflow1.snapshot import SnapshotBuilder
 from llm import LLMError, PromptRepository, PromptService
-from schema import WorkLog, WorkflowRun
+from schema import FinalEvaluation, WorkLog, WorkflowRun
 from workflow1.models import ConfirmationRequest, DailySnapshot, LogPromptInput, LogPromptOutput, UnitStatus, WorkflowStatus
 from workflow1.workbuddy_inbox import LogSubmitService
 from tool.feishu import MessageService
@@ -58,6 +59,84 @@ RETRY_DELAY = timedelta(minutes=60)
 INCOMPLETE_RETRY_WINDOW_DAYS = 2
 # 已经标过"需人工补评"的日期不再自动折腾，等人来处理。
 MANUAL_REVIEW_KEY = "workflow1:manual-review"
+
+
+@dataclass(frozen=True)
+class HumanEvaluationChoice:
+    """同一评价单元的一条人工评价候选，带着它的记录号和时间。"""
+    record_id: str
+    submitted_at: datetime | None
+    evaluation: FinalEvaluation
+
+
+def _timestamp_text(value: datetime | None) -> str:
+    return value.isoformat() if value is not None else "无评价时间"
+
+
+def _is_later(candidate: HumanEvaluationChoice, current: HumanEvaluationChoice) -> bool:
+    """「同单元多条取最新」的排序：先比评价时间，时间相同用记录号兜底。"""
+    if candidate.submitted_at is None or current.submitted_at is None:
+        return candidate.submitted_at is not None
+    if candidate.submitted_at != current.submitted_at:
+        return candidate.submitted_at > current.submitted_at
+    return candidate.record_id > current.record_id
+
+
+def choose_latest_human_evaluations(
+    entries: list[tuple[str, HumanEvaluationChoice]],
+) -> tuple[dict[str, HumanEvaluationChoice], dict[str, list[HumanEvaluationChoice]]]:
+    """同一评价单元出现多条问卷记录时，只留评价时间最新的一条。
+
+    评价人改填/重提是正常操作，口径是"后覆盖前"（与日志提交、
+    对话入口批改一致）。内容完全相同的重复提交直接合并；内容不同则
+    按时间裁决，被覆盖的记录返回给调用方登记台账，而不是让整天失败。
+    """
+    winners: dict[str, HumanEvaluationChoice] = {}
+    superseded: dict[str, list[HumanEvaluationChoice]] = defaultdict(list)
+    for key, choice in entries:
+        current = winners.get(key)
+        if current is None:
+            winners[key] = choice
+            continue
+        if current.evaluation == choice.evaluation:
+            continue
+        keep, drop = ((choice, current) if _is_later(choice, current)
+                      else (current, choice))
+        winners[key] = keep
+        superseded[key].append(drop)
+    return winners, superseded
+
+
+def collect_human_evaluations(
+    repository: HumanEvaluationRepository,
+    snapshot: DailySnapshot,
+) -> tuple[list[tuple[str, HumanEvaluationChoice]], dict[str, str]]:
+    """逐条解析人工评价；单条坏数据只记台账，不拖垮整天。
+
+    人工评价表是外部表单，字段缺失、选项非法、记录对不上单元都可能发生。
+    这类问题应该跳过该条、留给管理员看台账，而不是让当天所有评价一起失败
+    或触发整日重跑。
+    """
+    candidates: list[tuple[str, HumanEvaluationChoice]] = []
+    issues: dict[str, str] = {}
+    for record in repository.for_date(snapshot):
+        record_id = str(record.get("record_id", "")) or "unknown"
+        try:
+            parsed = repository.parse(snapshot, record)
+            if parsed is None:
+                continue
+            key, evaluation = parsed
+            candidates.append((key, HumanEvaluationChoice(
+                record_id=record_id,
+                submitted_at=repository.submitted_at(record),
+                evaluation=evaluation)))
+        except Exception as exc:
+            issues[f"human:{record_id}:parse-failed"] = (
+                f"人工评价记录 {record_id} 解析失败，已跳过：{error_summary(exc)}")
+            logger.warning(
+                "workflow1_human_parse_failed date=%s record_id=%s error=%s",
+                snapshot.target_date, record_id, error_summary(exc), exc_info=True)
+    return candidates, issues
 
 
 def _unparsed_output(exc: Exception) -> str:
@@ -122,7 +201,7 @@ class Workflow1:
         self._lock = threading.RLock()
 
     def _record_issue(self, target_date: date, key: str, reason: str) -> None:
-        """Append to the daily ledger; the error handler alerts the administrator."""
+        """Append to the daily ledger; the admin sees a 08:00 digest, not per-item alerts."""
         def mutate(snapshot: DailySnapshot) -> bool:
             if key in snapshot.issues:
                 return False
@@ -131,9 +210,10 @@ class Workflow1:
 
         added = self.store.update_snapshot(target_date, mutate)
         if added:
-            logger.error("workflow1_issue_recorded date=%s key=%s reason=%s",
-                         target_date, key, reason, exc_info=sys.exc_info()[0] is not None,
-                         extra={"alert": "evidence" if key.endswith(":ai-failed") else None})
+            # 数据缺项、窗口外提交等属于预期内的业务问题：用 WARNING 记台账，
+            # 不按 ERROR 触发管理员即时告警，统一进次日 08:00 的汇总。
+            logger.warning("workflow1_issue_recorded date=%s key=%s reason=%s",
+                           target_date, key, reason, exc_info=sys.exc_info()[0] is not None)
 
     def _flush_workbuddy_inbox(self, target_date: date) -> dict[str, str]:
         """把对话入口收到的日志写回飞书,必须发生在建快照之前。
@@ -186,8 +266,8 @@ class Workflow1:
                 if result["issues"]:
                     result["status"] = "partial"
                 for key, reason in result["issues"].items():
-                    logger.error("submission_statistics_issue date=%s key=%s reason=%s",
-                                 target_date, key, reason)
+                    logger.warning("submission_statistics_issue date=%s key=%s reason=%s",
+                                   target_date, key, reason)
                 for key, reason in result["notices"].items():
                     logger.info("submission_statistics_notice date=%s key=%s reason=%s",
                                 target_date, key, reason)
@@ -247,8 +327,8 @@ class Workflow1:
                 elif pending_issues:
                     # 已有快照,登记不了 issue;留日志即可,不因为这条重跑整日。
                     for key, reason in pending_issues.items():
-                        logger.error("workbuddy_flush_issue date=%s key=%s reason=%s",
-                                     target_date, key, reason)
+                        logger.warning("workbuddy_flush_issue date=%s key=%s reason=%s",
+                                       target_date, key, reason)
                 self._process_logs(target_date)
                 snapshot = self.store.load_snapshot(target_date)
                 assert snapshot is not None
@@ -267,7 +347,8 @@ class Workflow1:
                 if mapped or not snapshot.evaluations_published:
                     self.store.update_snapshot(target_date, save_published)
                 self.notify_evaluators_if_due(target_date)
-                self._reconcile_human(target_date)
+                with diagnostic_context(stage="reconcile_human"):
+                    self._reconcile_human(target_date)
                 if self._deadline_passed(target_date):
                     self._close_remaining(target_date)
                     self.write_final_evaluations(target_date)
@@ -426,9 +507,10 @@ class Workflow1:
                         continue
                     with diagnostic_context(log_id=log_id, stage="ai_evaluation"):
                         self._defer_or_give_up(target_date, log_id, exc)
-        logger.info("workflow1_logs_evaluated date=%s pending=%d failed=%d",
+        logger.info("workflow1_logs_evaluated date=%s batch=%d failed=%d",
                     target_date, len(pending), len(failures), extra={"fields": {
                         "stage": "ai_evaluation", "status": "partial" if failures else "success",
+                        "batch_count": len(pending),
                         "successful_count": len(pending) - len(failures), "failed_count": len(failures)}})
 
     def _defer_or_give_up(self, target_date: date, log_id: str, exc: Exception) -> None:
@@ -656,6 +738,54 @@ class Workflow1:
             snapshot = self.store.load_snapshot(target_date)
             if snapshot is not None:
                 self._notify_evaluators(target_date)
+                try:
+                    # 数据缺项不按条即时告警，统一在 08:00 给管理员一条摘要。
+                    self._notify_admin_issues(target_date, snapshot)
+                except Exception:
+                    logger.exception("workflow1_issue_digest_failed date=%s", target_date)
+
+    ISSUE_LABELS = {
+        "outside-window": "提交窗口外",
+        "unknown-submitter": "提交人无法匹配",
+        "missing-open-id": "缺少飞书 OpenID",
+        "missing-reporter": "统计负责人缺失",
+        "missing-department": "部门缺失",
+        "ai-failed": "AI 评价失败",
+        "ai-unparsed": "AI 输出无法解析",
+        "write-failed": "写回飞书失败",
+        "backbone-missing-open-id": "骨干缺少 OpenID",
+    }
+
+    def _notify_admin_issues(self, target_date: date, snapshot: DailySnapshot) -> None:
+        issues = dict(snapshot.issues)
+        if self.statistics is not None:
+            try:
+                for key, reason in self.statistics.issues(target_date).items():
+                    issues.setdefault(key, reason)
+            except Exception:
+                logger.exception("workflow1_statistics_issues_unreadable date=%s",
+                                 target_date)
+        missing = OrganizationRepository.backbone_missing_open_id(
+            snapshot.organization.persons)
+        if missing:
+            issues["organization:backbone-missing-open-id"] = (
+                "骨干缺少飞书 OpenID：" + "、".join(
+                    f"{person.name}（{person.person_id}）" for person in missing))
+        if not issues or not self.admin_open_id:
+            return
+        counts = Counter(self.ISSUE_LABELS.get(key.rsplit(":", 1)[-1], "其他问题")
+                         for key in issues)
+        lines = [f"【RecordHub 数据质量摘要】{date_cn(target_date)}",
+                 f"共 {len(issues)} 项："]
+        lines.extend(f"· {label}：{count}" for label, count in counts.most_common())
+        lines.append("明细（最多 20 条）：")
+        for key, reason in list(issues.items())[:20]:
+            text = reason.replace("\n", " ")
+            lines.append(f"· {key}：{text[:120]}")
+        if len(issues) > 20:
+            lines.append(f"……其余 {len(issues) - 20} 条见当日日志")
+        self._notify_once(target_date, f"{target_date}:ADMIN:issues",
+                          self.admin_open_id, "\n".join(lines))
 
     def _reconcile_human(self, target_date: date) -> int:
         snapshot = self.store.load_snapshot(target_date)
@@ -664,17 +794,26 @@ class Workflow1:
         if not snapshot.evaluations_published:
             return 0
         accepted = 0
-        parsed_records: dict[str, object] = {}
-        for record in self.human_evaluations.for_date(snapshot):
-            parsed = self.human_evaluations.parse(snapshot, record)
-            if parsed is None:
-                continue
-            key, evaluation = parsed
-            previous = parsed_records.get(key)
-            if previous is not None and previous != evaluation:
-                raise ValueError(f"问卷结果评价编号重复且内容冲突：{key}")
-            parsed_records[key] = evaluation
-        for key, evaluation in parsed_records.items():
+        candidates, parse_issues = collect_human_evaluations(
+            self.human_evaluations, snapshot)
+        for key, reason in parse_issues.items():
+            self._record_issue(target_date, key, reason)
+        parsed_records, superseded = choose_latest_human_evaluations(candidates)
+        for key, dropped in superseded.items():
+            kept = parsed_records[key]
+            self._record_issue(
+                target_date, f"unit:{key}:human-conflict",
+                f"评价单元 {key} 有多条内容不同的人工评价，按「评价时间最新一条」采用 "
+                f"{kept.record_id}（{_timestamp_text(kept.submitted_at)}），"
+                f"忽略 " + "、".join(
+                    f"{item.record_id}（{_timestamp_text(item.submitted_at)}）"
+                    for item in dropped))
+            logger.info(
+                "workflow1_human_duplicate_resolved date=%s unit=%s kept=%s dropped=%s",
+                target_date, key, kept.record_id,
+                ",".join(item.record_id for item in dropped))
+        for key, choice in parsed_records.items():
+            evaluation = choice.evaluation
             unit = snapshot.evaluation_units.get(key)
             if unit is None:
                 continue
@@ -771,6 +910,9 @@ class Workflow1:
                             "auto_confirmed": 0, "errors": [], "status": "waiting"}
                 # Snapshot is frozen by the first successful close. Late human
                 # events and late model responses cannot change the report.
+                # 阶段名必须在真正要执行的步骤之前落定：冲突裁决发生在快照
+                # 加载之后，标成 check_snapshot 会把排查引向快照。
+                stage = "reconcile_human"
                 if not all(progress.closed for progress in snapshot.evaluators.values()):
                     human = self._reconcile_human(target_date)
                 def fill_errors(item):

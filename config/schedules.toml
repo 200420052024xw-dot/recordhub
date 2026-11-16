@@ -154,8 +154,8 @@ time = "20:00"
 # 工作日志填写表单。
 form_url = "https://jwxnd3ayslt.feishu.cn/share/base/form/shrcnomQ0yUYQGvAODCOC3bZ5sf"
 # 学生通过对话入口提交日志的时间窗：窗外提交一律返回 CLOSED。
-# 每天 12:00 开放，23:50 关闭；关闭后到次日 12:00 之间不接受提交。
-submit_opens_at = "12:00"
+# 每天 01:00 开放，23:50 关闭；关闭后到次日 01:00 之间不接受提交。
+submit_opens_at = "01:00"
 submit_closes_at = "23:50"
 
 [workflows.pending_confirmation_reminder]

@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from service.incidents import IncidentStore
-from tool.diagnostics import diagnostic_context
+from tool.diagnostics import diagnostic_context, error_summary
 from tool.observability import event_from_record, safe_text
 
 logger = logging.getLogger(__name__)
@@ -135,8 +135,8 @@ class AdminAlertHandler(logging.Handler):
             try:
                 with diagnostic_context(alert_internal=True):
                     result.put((True, self.analyzer(item)))
-            except Exception:
-                result.put((False, None))
+            except Exception as exc:
+                result.put((False, exc))
             finally:
                 self.analysis_slot.release()
 
@@ -151,7 +151,16 @@ class AdminAlertHandler(logging.Handler):
         self.failures += 1
         if self.failures >= 3:
             self.circuit_until = time.monotonic() + 300
-        logger.warning("admin_alert_analysis_failed incident_id=%s; sending original error", item["incident_id"])
+        if success:
+            reason = ("分析返回为空" if isinstance(text, str)
+                      else f"分析返回类型异常：{type(text).__name__}")
+        elif text is None:
+            reason = "分析超时或排队超时"
+        else:
+            reason = error_summary(text)
+        logger.warning(
+            "admin_alert_analysis_failed incident_id=%s error=%s; sending original error",
+            item["incident_id"], reason)
         return None
 
     def _analysis_loop(self):

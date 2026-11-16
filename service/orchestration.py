@@ -1,4 +1,5 @@
 """Business appointments; no interval job starts incomplete workflows."""
+import hashlib
 from datetime import date, datetime, time, timedelta
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
@@ -24,7 +25,7 @@ class Orchestrator:
                                   retry_limit=settings.llm_retry_limit)
         for binding in runtime.workflows.values():
             workflow = binding.workflow
-            workflow.batch_limit = settings.llm_concurrency
+            workflow.batch_limit = settings.llm_batch_size
             workflow.statistics_scheduled = (isinstance(workflow, Workflow1)
                 and getattr(workflow, "statistics", None) is not None)
             workflow.prompt_service = RecordedGeneration(getattr(workflow, "prompt_service", None), settings.state_dir,
@@ -157,10 +158,21 @@ class Orchestrator:
             workflow = self.runtime.workflows[payload["binding"]].workflow
             if action == "daily_statistics":
                 result = workflow.refresh_submission_statistics(day)
-                # Read warnings alone do not need another write. Retry failed
-                # reads or incomplete writes through this task's own budget.
-                if result["status"] == "failed" or result.get("written", 0) < result.get("expected", 0):
-                    raise RuntimeError(f"提交人数统计未完成：{result.get('issues', {})}")
+                issues = result.get("issues") or {}
+                incomplete = result.get("written", 0) < result.get("expected", 0)
+                # 只有接口/写入失败才重试。缺 OpenID、姓名匹配不到等数据问题
+                # 不会因为重试自行修复，保留 PARTIAL 结果并交给日志/汇总。
+                retryable = result["status"] == "failed" or any(
+                    key.endswith(":write-failed") or key == "statistics:failed"
+                    for key in issues)
+                if retryable and (result["status"] == "failed" or incomplete):
+                    raise RuntimeError(f"提交人数统计未完成：{issues}")
+                if incomplete:
+                    logger.warning(
+                        "daily_statistics_partial day=%s written=%s expected=%s "
+                        "issue_count=%d issues=%s; not retrying data issues",
+                        day, result.get("written"), result.get("expected"),
+                        len(issues), sorted(issues)[:20])
             elif action == "daily_generate":
                 workflow.prompt_service.context = f"daily:{day}"
                 workflow.prompt_service.deadline = datetime.fromisoformat(task["expires"]) if task["expires"] else None
@@ -182,8 +194,14 @@ class Orchestrator:
                     pending = [s.log_id for s in snapshot.ai_evaluations.values()
                                if s.status in {UnitStatus.PENDING, UnitStatus.RUNNING}]
                     if pending:
+                        # 批次 key 用短哈希，不把几十个日志编号塞进状态文件和日志。
+                        digest = hashlib.sha256(
+                            ",".join(sorted(pending)).encode("utf-8")).hexdigest()[:12]
                         self.book("daily_generate", dict(payload, logs=pending), utc_now(), lane="ai",
-                                  expires=workflow.prompt_service.deadline, suffix="batch:" + ",".join(pending), retry=True)
+                                  expires=workflow.prompt_service.deadline,
+                                  suffix=f"batch:{len(pending)}:{digest}", retry=True)
+                        logger.info("daily_generate_chain_booked day=%s remaining=%d",
+                                    day, len(pending))
                     for state in snapshot.ai_evaluations.values():
                         if state.status == UnitStatus.FAILED and state.retry_after:
                             when = state.retry_after

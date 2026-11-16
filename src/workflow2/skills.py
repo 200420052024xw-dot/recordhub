@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import date, datetime, timezone
 from enum import StrEnum
 from pathlib import Path
@@ -204,6 +205,16 @@ class MeetingFocusItem(TextModel):
     name: str = Field(min_length=1)
     focus: list[Literal["思想或态度沟通", "持续困难", "兴趣", "好idea", "培养潜力"]] = Field(min_length=1)
     reason: str = Field(min_length=1)
+
+    @field_validator("focus", mode="before")
+    @classmethod
+    def _normalize_focus(cls, value):
+        # 提示词和模型偶尔会把「好idea」写成「好 idea」；空格不应让整条
+        # 月度分析失败，先归一化再交给 Literal 校验。
+        if isinstance(value, list):
+            return [re.sub(r"\s+", "", item) if isinstance(item, str) else item
+                    for item in value]
+        return value
 
 
 class MeetingFocusOutput(TextModel):

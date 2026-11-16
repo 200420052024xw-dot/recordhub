@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from tool.observability import fingerprint, incident_scope, raw_error, recent_evidence
 
@@ -78,7 +78,20 @@ class IncidentStore:
                     db.execute("UPDATE incidents SET evidence=? WHERE id=?", (json.dumps(kept, ensure_ascii=False), item["id"]))
 
     @staticmethod
-    def _enqueue(db, incident_id, delivery_id, text, now):
+    def _quiet_delay(timestamp, urgent):
+        """非紧急告警落在 23:00–08:00 时，推迟到 08:00 再发。"""
+        if urgent:
+            return 0
+        local = datetime.fromtimestamp(timestamp, timezone(timedelta(hours=8)))
+        if 8 <= local.hour < 23:
+            return 0
+        target = local.replace(hour=8, minute=0, second=0, microsecond=0)
+        if local.hour >= 23:
+            target += timedelta(days=1)
+        return target.timestamp()
+
+    @staticmethod
+    def _enqueue(db, incident_id, delivery_id, text, now, not_before=0):
         # Byte-based splitting preserves Unicode and the entire original error.
         chunks, chunk, size = [], [], 0
         for char in text:
@@ -92,8 +105,8 @@ class IncidentStore:
             chunks.append("".join(chunk))
         parts = [f"【RecordHub 告警】事故 {incident_id} ({i + 1}/{len(chunks)})\n{part}"
                  for i, part in enumerate(chunks)]
-        db.execute("INSERT OR IGNORE INTO outbox(id,incident_id,created,status,parts) VALUES(?,?,?,'ready',?)",
-                   (delivery_id, incident_id, now, json.dumps(parts, ensure_ascii=False)))
+        db.execute("INSERT OR IGNORE INTO outbox(id,incident_id,created,status,parts,retry_at) VALUES(?,?,?,'ready',?,?)",
+                   (delivery_id, incident_id, now, json.dumps(parts, ensure_ascii=False), not_before))
 
     def _round(self, db, incident, now, urgent):
         analysis_id = uuid4().hex
@@ -153,7 +166,8 @@ class IncidentStore:
                 db.execute("UPDATE outbox SET status='cancelled' WHERE incident_id=? AND status IN ('ready','sending')", (item["id"],))
                 if delivered:
                     self._enqueue(db, item["id"], uuid4().hex + ":recovered",
-                                  f"【已恢复】对应业务范围已明确执行成功。\n执行编号：{event['execution_id']}\n事件编号：{event['event_id']}", now)
+                                  f"【已恢复】对应业务范围已明确执行成功。\n执行编号：{event['execution_id']}\n事件编号：{event['event_id']}",
+                                  now, self._quiet_delay(now, False))
                 # Don't send stale failure analyses after explicit recovery.
                 db.execute("UPDATE analyses SET status='cancelled' WHERE incident_id=? AND status IN ('pending','running')", (item["id"],))
                 db.execute("UPDATE incidents SET resolved=1 WHERE id=?", (item["id"],))
@@ -173,10 +187,13 @@ class IncidentStore:
             current = db.execute("SELECT * FROM analyses WHERE id=? AND owner=? AND status='running'", (item["id"], owner)).fetchone()
             if not current:
                 return
+            not_before = self._quiet_delay(item["created"], bool(item["urgent"]))
             if text:
-                self._enqueue(db, item["incident_id"], item["id"] + ":analysis", text, item["created"])
+                self._enqueue(db, item["incident_id"], item["id"] + ":analysis",
+                              text, item["created"], not_before)
             elif not item["urgent"]:
-                self._enqueue(db, item["incident_id"], item["id"] + ":raw", item["raw"], item["created"])
+                self._enqueue(db, item["incident_id"], item["id"] + ":raw",
+                              item["raw"], item["created"], not_before)
             db.execute("UPDATE analyses SET status='done',event=NULL,raw=NULL,evidence=NULL WHERE id=?", (item["id"],))
 
     def claim_delivery(self, owner):

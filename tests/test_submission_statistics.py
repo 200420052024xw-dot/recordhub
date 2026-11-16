@@ -26,6 +26,14 @@ class FakeBitable:
         self.rows.append({"record_id": record_id, "fields": dict(values)})
         return {"record_id": record_id}
 
+    def batch_create(self, table_id, records):
+        created = []
+        for values in records:
+            record_id = f"rec{len(self.rows)}"
+            self.rows.append({"record_id": record_id, "fields": dict(values)})
+            created.append({"record_id": record_id})
+        return created
+
     def update_record(self, table_id, record_id, values):
         for row in self.rows:
             if row["record_id"] == record_id:

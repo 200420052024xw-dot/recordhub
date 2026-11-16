@@ -53,6 +53,9 @@ class AppSettings:
     message_override_open_id: str = ""
     simulation_mode: bool = False
     llm_concurrency: int = 3
+    # 单次日报预约最多处理多少条日志；并发仍由 llm_concurrency 控制。
+    # 太小会把一天拆成很多次链式预约，默认一次处理完 50 条。
+    llm_batch_size: int = 50
     llm_max_attempts: int = 3
     # 日志评价遇到接口/网络失败时的延后重试：间隔多少分钟、最多几次。
     llm_retry_interval_minutes: int = 60
@@ -115,6 +118,7 @@ class AppSettings:
             message_override_open_id=os.getenv("RECORDHUB_MESSAGE_OVERRIDE_OPEN_ID", ""),
             simulation_mode=_boolean("RECORDHUB_SIMULATION_MODE", False),
             llm_concurrency=_positive_int("RECORDHUB_LLM_CONCURRENCY", 3),
+            llm_batch_size=_positive_int("RECORDHUB_LLM_BATCH_SIZE", 50),
             llm_max_attempts=_positive_int("RECORDHUB_LLM_MAX_ATTEMPTS", 3),
             llm_retry_interval_minutes=_positive_int(
                 "RECORDHUB_LLM_RETRY_INTERVAL_MINUTES", 60

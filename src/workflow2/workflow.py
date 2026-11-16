@@ -14,7 +14,7 @@ from workflow2.periods import due, material_window
 from config.schedules import ScheduleConfig
 from data.repositories import OrganizationCache
 from data.store import utc_now
-from llm import PromptRepository, PromptService
+from llm import LLMError, PromptRepository, PromptService
 from schema import Organization
 from workflow2.skills import SkillRunner, TechnologyOutput, TrainingOutput
 from tool.bitable_fields import field_datetime, record_fields, references, scalar
@@ -401,9 +401,21 @@ class Workflow2:
                 return
             organization = self.organization.get()
             people = organization.person_map()
+            before_cutoff = utc_now().astimezone(SHANGHAI) < self._cutoff(run)
+            if run.status in {"FAILED", "BLOCKED"} and before_cutoff:
+                # 生成失败时不能静默“完成”：部长根本没收到确认通知。
+                logger.error(
+                    "workflow2_review_without_analysis run_id=%s kind=%s status=%s error=%s",
+                    run.run_id, kind, run.status, run.last_error or "-")
+            elif (kind in {"stage", "monthly"} and before_cutoff
+                    and not any(d.analysis_published for d in run.departments.values())
+                    and run.status != "COMPLETED"):
+                logger.warning(
+                    "workflow2_review_no_published_analysis run_id=%s kind=%s status=%s",
+                    run.run_id, kind, run.status)
             # 阶段分析凌晨就跑完了，但报喜要等 notify_at（08:00）：
             # _departments 里那次即时通知被 _notification_due 挡住，这里补发。
-            if kind in {"stage", "monthly"} and utc_now().astimezone(SHANGHAI) < self._cutoff(run):
+            if kind in {"stage", "monthly"} and before_cutoff:
                 for draft in run.departments.values():
                     minister = people.get(draft.minister_id)
                     if (draft.analysis_published and minister and minister.open_id and
@@ -527,7 +539,9 @@ class Workflow2:
                 run.issues[f"materials:{department.department_id}"] = notice.strip()
                 self.store.save(run)
             for code in CODES[run.kind]:
-                if code not in draft.drafts:
+                if code in draft.drafts:
+                    continue
+                try:
                     if run.kind == "stage":
                         result = runner.run(code, group_materials[0].input,
                             user_id=minister.person_id)
@@ -543,7 +557,17 @@ class Workflow2:
                     draft.draft_text[code] = notice + _result_text(
                         draft.drafts[code], code, organization,
                         [department.department_id])
-                    self.store.save(run)
+                except LLMError as exc:
+                    # 单个 Skill 重试后仍失败，只把这一项标成生成错误；
+                    # 同部门其它 Skill 和后续部门继续，不让整月报陪葬。
+                    reason = error_summary(exc)
+                    logger.warning(
+                        "workflow2_skill_failed run_id=%s department=%s code=%s error=%s",
+                        run.run_id, department.department_id, code, reason)
+                    run.issues[f"skill:{department.department_id}:{code}"] = reason
+                    draft.draft_text[code] = (
+                        f"生成错误：{NAMES[code]} 重试后仍未生成；{reason[:300]}")
+                self.store.save(run)
             task_id = f"{run.run_id}:{department.department_id}"
             common = {"minister_ref": [{"id": minister.open_id}],
                       "analysis_date": self._analysis_date_millis(run)}
