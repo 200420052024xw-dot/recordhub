@@ -1,11 +1,13 @@
 """对话入口（WorkBuddy）批改口径：取待批改清单、逐条收下批改结果。
 
 只负责「收下」：把老师的批改结果暂存到本地，返回「已收到」。真正定稿由后端夜间
-与飞书表单合并后统一处理，所以这里不出现「已确认 / 已定稿」。
+与人工评价表单合并后统一处理，所以这里不出现「已确认 / 已定稿」。
 
 待批改的来源：
 - 日志评价：审核日（今天）看的是**昨天**日志的 AI 评价快照，取「等人工确认」的。
-- 月报 / 阶段工作总结：读 Workflow2 的草稿表（待实现）。
+- 月报 / 阶段工作总结：通过 ``ReportDraftStore`` 读 Workflow2 的草稿表。
+
+存储访问全部走 ``data.ports`` 的端口；飞书实现见 ``data.feishu_adapters``。
 """
 
 from __future__ import annotations
@@ -15,17 +17,20 @@ from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from data.ports import (
+    HumanEvaluationStore,
+    HumanEvaluationWrite,
+    ReportConfirmationStore,
+    ReportConfirmationWrite,
+    ReportDraft,
+    ReportDraftStore,
+)
 from data.repositories import OrganizationCache
 from data.store import FileStateStore
-from schema import TableConfig
-from schema.domain import Organization, Person
+from schema.domain import Person
 from service.workbuddy_query.cursor import decode_cursor, encode_cursor
 from service.workbuddy_query.models import QueryError
 from service.workbuddy_query.permissions import ROLE_MINISTER, member_roles
-from tool.bitable_fields import (alias_index, field_datetime, record_fields,
-                                 record_submission_time, references,
-                                 resolve_reference, scalar)
-from tool.feishu import BitableService
 from workflow1.models import DailySnapshot, LogEvaluationState, UnitStatus
 from workflow1.units import ai_for, evaluation_table_for, unit_key, units_for_evaluator
 
@@ -55,24 +60,6 @@ REVIEW_PAGE_SIZE = 50
 _ITEM_KIND = {KIND_LOG: "log_evaluation", KIND_MONTHLY: "monthly", KIND_STAGE: "stage_summary"}
 _KIND_LABEL = {KIND_LOG: "日志评价", KIND_MONTHLY: "月报", KIND_STAGE: "阶段工作总结"}
 
-# 报告类：草稿表 / 确认表 / 草稿内容字段（按 tables.toml 的字段键）。
-_REPORT_TABLES = {
-    KIND_STAGE: ("stage_analysis", "stage_confirmation", ("progress",)),
-    KIND_MONTHLY: ("monthly_department_analysis", "monthly_department_confirmation",
-                   ("personnel_s05", "ideas_s06", "meeting_s07")),
-}
-# 报告类：确认表里表示「已确认」的列（任一非空即算确认过）。
-_REPORT_DECISION_KEYS = {
-    KIND_STAGE: ("decision",),
-    KIND_MONTHLY: ("personnel_decision", "ideas_decision", "meeting_decision"),
-}
-# 月报草稿字段 → 确认表的（是否确认列, 修改内容列）。
-_MONTHLY_CONFIRM = {
-    "personnel_s05": ("personnel_decision", "personnel_edited"),
-    "ideas_s06": ("ideas_decision", "ideas_edited"),
-    "meeting_s07": ("meeting_decision", "meeting_edited"),
-}
-
 
 def _parse_time(value: str | None) -> datetime | None:
     if not value:
@@ -83,44 +70,13 @@ def _parse_time(value: str | None) -> datetime | None:
         return None
 
 
-def _aliases(organization: Organization):
-    """部长引用字段可能写成 person_id / 姓名 / open_id / 源记录号，统一成别名表。"""
-    return alias_index(
-        (person.person_id,
-         (person.person_id, person.name, person.open_id or "",
-          person.source_record_id or ""))
-        for person in organization.persons)
-
-
-def _person_ref(person: Person):
-    """人员字段：有 open_id 用引用，否则退回姓名（与既有解析的容错一致）。"""
-    return [{"id": person.open_id}] if person.open_id else person.name
-
-
-def _person_ids(person: Person) -> set[str]:
-    """一个人在各种引用里可能出现的写法，用于把表里的引用认回人。"""
-    return {value for value in (person.person_id, person.name, person.open_id or "",
-                                person.source_record_id or "") if value}
-
-
-def _report_sections(values: dict, fields: dict, content_keys) -> list[dict]:
-    sections = []
-    for key in content_keys:
-        column = fields.get(key)
-        if not column:
-            continue
-        text = str(scalar(values.get(column))).strip()
-        if text:
-            sections.append({"label": column, "text": text})
-    return sections
-
-
 class ReviewService:
     def __init__(self, *, organization_cache: OrganizationCache,
                  snapshot_store: FileStateStore, inbox: ReviewInbox,
                  settings: ReviewSettings, cursor_secret: str,
-                 bitable: BitableService | None = None,
-                 tables: TableConfig | None = None,
+                 report_drafts: ReportDraftStore,
+                 human_evaluations: HumanEvaluationStore,
+                 report_confirmations: ReportConfirmationStore,
                  clock: Callable[[], datetime] | None = None,
                  page_size: int = REVIEW_PAGE_SIZE) -> None:
         self.organization_cache = organization_cache
@@ -128,8 +84,9 @@ class ReviewService:
         self.inbox = inbox
         self.settings = settings
         self.cursor_secret = cursor_secret
-        self.bitable = bitable
-        self.tables = tables
+        self.report_drafts = report_drafts
+        self.human_evaluations = human_evaluations
+        self.report_confirmations = report_confirmations
         self._clock = clock or (lambda: datetime.now(SHANGHAI))
         self.page_size = page_size
 
@@ -273,87 +230,23 @@ class ReviewService:
         """报告类只由部长确认：读本部门草稿表里还没确认的那一份。"""
         if ROLE_MINISTER not in member_roles(person):
             return [], []
-        items = [item for item, owner in self._report_rows(kind)
-                 if owner == person.person_id]
+        items = [self._draft_item(draft, kind)
+                 for draft in self.report_drafts.pending_drafts(kind)
+                 if draft.owner_id == person.person_id]
         items.sort(key=lambda item: (item["date"], item["name"]))
         return items, []
 
-    def _report_rows(self, kind: str) -> list[tuple[dict, str]]:
-        """每个部长**最近一轮**且还没确认的草稿：(条目, 部长 person_id)。
-
-        同一部门可能攒了几轮没确认的草稿，只给最近一轮，别让老师看到旧的。
-        """
-        if self.tables is None or self.bitable is None or kind not in _REPORT_TABLES:
-            return []
-        analysis_name, confirmation_name, content_keys = _REPORT_TABLES[kind]
-        table = self.tables.tables.get(analysis_name)
-        if table is None or not table.table_id.strip():
-            return []
-        fields = table.fields
-        organization = self.organization_cache.get()
-        aliases = _aliases(organization)
-        departments = organization.department_map()
-        people = organization.person_map()
-        confirmed = self._confirmed_task_ids(kind, confirmation_name)
-        latest: dict[str, tuple[date, dict, str]] = {}
-        for row in self.bitable.list_records(table.table_id):
-            values = record_fields(row)
-            owner = resolve_reference(values.get(fields.get("minister_ref", "")), aliases)
-            if not owner:
-                continue
-            task_id = str(scalar(values.get(fields.get("task_id", "")))).strip()
-            if not task_id:
-                continue
-            day = self._day(values.get(fields.get("analysis_date", "")))
-            sections = _report_sections(values, fields, content_keys)
-            if day is None or not sections:
-                continue
-            minister = people.get(owner)
-            department_id = (task_id.rsplit(":", 1)[-1]
-                             if ":" in task_id else
-                             (minister.department_id if minister else None))
-            department = departments.get(department_id or "")
-            name = (department.name if department
-                    else (minister.name if minister else owner))
-            item = {"item_id": task_id, "kind": _ITEM_KIND[kind],
-                    "date": day.isoformat(), "name": name, "sections": sections}
-            # 任务编号形如 {run_id}:{department_id}，按部门保留最近一轮。
-            key = task_id.rsplit(":", 1)[-1] or owner
-            current = latest.get(key)
-            if current is None or day > current[0]:
-                latest[key] = (day, item, owner)
-        # 只出最近一轮；最近一轮已确认就整轮不出。
-        return [(item, owner) for _, item, owner in latest.values()
-                if item["item_id"] not in confirmed]
-
-    def _confirmed_task_ids(self, kind: str, confirmation_name: str) -> set[str]:
-        table = self.tables.tables.get(confirmation_name) if self.tables else None
-        if table is None or not table.table_id.strip() or self.bitable is None:
-            return set()
-        fields = table.fields
-        keys = _REPORT_DECISION_KEYS.get(kind, ())
-        confirmed: set[str] = set()
-        for row in self.bitable.list_records(table.table_id):
-            values = record_fields(row)
-            task_id = str(scalar(values.get(fields.get("task_id", "")))).strip()
-            if task_id and any(str(scalar(values.get(fields.get(key, "")))).strip()
-                               for key in keys):
-                confirmed.add(task_id)
-        return confirmed
-
     @staticmethod
-    def _day(raw) -> date | None:
-        if not raw:
-            return None
-        try:
-            return field_datetime(raw).astimezone(SHANGHAI).date()
-        except (ValueError, TypeError):
-            return None
+    def _draft_item(draft: ReportDraft, kind: str) -> dict:
+        return {"item_id": draft.task_id, "kind": _ITEM_KIND[kind],
+                "date": draft.date.isoformat(), "name": draft.name,
+                "sections": [{"label": section.label, "text": section.text}
+                             for section in draft.sections]}
 
     # --------------------------------------------------------- 合并与写回
 
     def merge(self, log_date: date) -> dict:
-        """把暂存的批改结果合并进飞书表，供既有定稿流程读取。
+        """把暂存的批改结果合并进人工评价/确认存储，供既有定稿流程读取。
 
         21:40 接口截止后跑一次；按 ``received_at`` 后覆盖前，重复执行安全。
         """
@@ -364,14 +257,13 @@ class ReviewService:
         return written
 
     def _merge_logs(self, log_date: date) -> int:
-        if self.tables is None or self.bitable is None:
-            return 0
         snapshot = self.snapshot_store.load_snapshot(log_date)
         if snapshot is None:
             return 0
         people = snapshot.organization.person_map()
         logs = {log.log_id: log for log in snapshot.logs}
         review_day = log_date + timedelta(days=1)
+        cutoff = self._cutoff_on(review_day)
         written = 0
         for document in self.inbox.documents(KIND_LOG):
             reviewer_id = str(document.get("reviewer_id") or "")
@@ -391,18 +283,18 @@ class ReviewService:
                 evaluator = people.get(unit.evaluator_id)
                 if person is None or evaluator is None:
                     continue
-                table_name = evaluation_table_for(unit, snapshot.organization)
-                fields = self._log_row(table_name, person, evaluator, payload)
-                if self._upsert_log_row(table_name, person, evaluator, review_day,
-                                        fields, payload):
+                write = self._log_write(person, evaluator, unit, snapshot,
+                                        review_day, payload)
+                if self.human_evaluations.upsert(write, cutoff=cutoff):
                     written += 1
             self.inbox.discard(KIND_LOG, document.get("reviewer_name", ""))
         return written
 
-    def _log_row(self, table_name: str, person: Person, evaluator: Person,
-                 payload: dict) -> dict:
-        """只写人工能填的列；评价编号是自动编号、日志原文是查找引用，交给飞书。"""
-        fields = self.tables.tables[table_name].fields
+    def _log_write(self, person: Person, evaluator: Person, unit,
+                   snapshot: DailySnapshot, review_day: date,
+                   payload: dict) -> HumanEvaluationWrite:
+        """把对话批改编成人工评价写回内容；评价编号与日志原文交给存储侧。"""
+        channel = evaluation_table_for(unit, snapshot.organization)
         edited = payload.get("edited") or {}
         ai = payload.get("ai_snapshot") or {}
         accept = payload.get("decision") == "accept"
@@ -410,128 +302,35 @@ class ReviewService:
             edited.get("positive") or ai.get("positive") or "")
         improvement = (ai.get("improvement") or "") if accept else (
             edited.get("improvement") or ai.get("improvement") or "")
-        row = {
-            fields["positive_final"]: positive,
-            fields["improvement_final"]: improvement,
-            fields["positive_confirmed"]: ("确认无误" if accept or not edited.get("positive")
-                                           else "需修改"),
-            fields["improvement_confirmed"]: ("确认无误" if accept or not edited.get("improvement")
-                                              else "需修改"),
-            fields["submitted_by"]: _person_ref(evaluator),
-            fields["evaluated_at"]: self._millis(),
-        }
-        if table_name == "human_evaluations":
-            row[fields["backbone_ref"]] = _person_ref(person)
-        elif fields.get("basic_name"):
-            row[fields["basic_name"]] = person.name
-        return row
+        return HumanEvaluationWrite(
+            channel=channel, person=person, evaluator=evaluator,
+            review_day=review_day, positive=positive, improvement=improvement,
+            positive_confirmed=("确认无误" if accept or not edited.get("positive")
+                                else "需修改"),
+            improvement_confirmed=("确认无误" if accept or not edited.get("improvement")
+                                   else "需修改"),
+            received_at=_parse_time(payload.get("received_at")),
+            written_at=self._clock(),
+        )
 
     def _merge_reports(self, review_date: date) -> int:
-        if self.tables is None or self.bitable is None:
-            return 0
         written = 0
         for kind in (KIND_STAGE, KIND_MONTHLY):
-            analysis_name, confirmation_name, _ = _REPORT_TABLES[kind]
-            table = self.tables.tables.get(confirmation_name)
-            if table is None or not table.table_id.strip():
+            if not self.report_confirmations.supports(kind):
                 continue
-            analysis = self.tables.tables.get(analysis_name)
-            key_to_label = dict(analysis.fields.items()) if analysis else {}
             cutoff = self._cutoff_on(review_date)
             for document in self.inbox.documents(kind):
                 for task_id, payload in (document.get("items") or {}).items():
-                    fields = self._report_row(kind, table.fields, key_to_label,
-                                              task_id, payload)
-                    if self._upsert_row(confirmation_name, "task_id", task_id,
-                                        fields, payload, cutoff):
+                    write = ReportConfirmationWrite(
+                        kind=kind, task_id=task_id,
+                        accept=payload.get("decision") == "accept",
+                        edited={section["label"]: section.get("text", "")
+                                for section in (payload.get("edited") or {}).get("sections", [])},
+                        received_at=_parse_time(payload.get("received_at")))
+                    if self.report_confirmations.upsert(write, cutoff=cutoff):
                         written += 1
                 self.inbox.discard(kind, document.get("reviewer_name", ""))
         return written
-
-    @staticmethod
-    def _report_row(kind: str, fields: dict, key_to_label: dict,
-                    task_id: str, payload: dict) -> dict:
-        accept = payload.get("decision") == "accept"
-        sections = {section["label"]: section.get("text", "")
-                    for section in (payload.get("edited") or {}).get("sections", [])}
-        row = {fields["task_id"]: task_id}
-        if kind == KIND_STAGE:
-            text = "\n".join(value for value in sections.values() if value)
-            row[fields["decision"]] = "确认无误" if accept or not text else "需修改"
-            if text:
-                row[fields["edited"]] = text
-            return row
-        for key, (decision_key, edited_key) in _MONTHLY_CONFIRM.items():
-            text = sections.get(key_to_label.get(key, "")) if not accept else ""
-            if text:
-                row[fields[decision_key]] = "需修改"
-                row[fields[edited_key]] = text
-            else:
-                row[fields[decision_key]] = "确认无误"
-        return row
-
-    def _upsert_log_row(self, table_name: str, person: Person, evaluator: Person,
-                        review_day: date, fields: dict, payload: dict) -> bool:
-        """人工评价表：评价编号是飞书自动编号、日志原文是查找引用，都不能写。
-        改按「被审核人 + 评价时间当天」认行；飞书那边更晚就保留，否则覆盖。"""
-        table = self.tables.tables[table_name]
-        received_at = _parse_time(payload.get("received_at"))
-        cutoff = self._cutoff_on(review_day)
-        for row in self.bitable.list_records(table.table_id):
-            if not self._same_log_row(row, table_name, person, evaluator, review_day):
-                continue
-            submitted = record_submission_time(row, table.fields.get("evaluated_at", ""))
-            # 接口截止（21:40）之后的飞书行忽略，不让它压过对话里的批改。
-            if (submitted is not None and received_at is not None
-                    and submitted <= cutoff and submitted >= received_at):
-                return False
-            self.bitable.update_record(table.table_id, str(row["record_id"]), fields)
-            return True
-        self.bitable.create_record(table.table_id, fields)
-        return True
-
-    def _same_log_row(self, row: dict, table_name: str, person: Person,
-                      evaluator: Person, review_day: date) -> bool:
-        fields = self.tables.tables[table_name].fields
-        values = record_fields(row)
-        if table_name == "human_evaluations":
-            if not set(references(values.get(fields.get("backbone_ref", "")))).intersection(
-                    _person_ids(person)):
-                return False
-        elif scalar(values.get(fields.get("basic_name", ""))).strip() != person.name.strip():
-            return False
-        authors = set(references(values.get(fields.get("submitted_by", ""))))
-        if authors and not authors.intersection(_person_ids(evaluator)):
-            return False
-        when = values.get(fields.get("evaluated_at", ""))
-        if when:
-            try:
-                if field_datetime(when).astimezone(SHANGHAI).date() != review_day:
-                    return False
-            except (TypeError, ValueError):
-                return False
-        return True
-
-    def _upsert_row(self, table_name: str, key_field: str, key_value: str,
-                    fields: dict, payload: dict, cutoff: datetime) -> bool:
-        """按业务键找现有行：截止前飞书那边更晚就保留，否则覆盖；没有就新建。"""
-        table = self.tables.tables[table_name]
-        column = table.fields[key_field]
-        received_at = _parse_time(payload.get("received_at"))
-        for row in self.bitable.list_records(table.table_id):
-            if scalar(record_fields(row).get(column)) != key_value:
-                continue
-            submitted = record_submission_time(row, table.fields.get("evaluated_at", ""))
-            if (submitted is not None and received_at is not None
-                    and submitted <= cutoff and submitted >= received_at):
-                return False
-            self.bitable.update_record(table.table_id, str(row["record_id"]), fields)
-            return True
-        self.bitable.create_record(table.table_id, fields)
-        return True
-
-    def _millis(self) -> int:
-        return int(self._clock().timestamp() * 1000)
 
     # ------------------------------------------------------------- 公共底座
 
@@ -579,9 +378,9 @@ class ReviewService:
         return item, unit.evaluator_id
 
     def _lookup_report(self, kind: str, item_id: str, today: date) -> tuple[dict, str] | None:
-        for item, owner in self._report_rows(kind):
-            if item["item_id"] == item_id:
-                return item, owner
+        for draft in self.report_drafts.pending_drafts(kind):
+            if draft.task_id == item_id:
+                return self._draft_item(draft, kind), draft.owner_id
         return None
 
     @staticmethod

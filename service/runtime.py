@@ -155,6 +155,11 @@ def build_runtime(settings: AppSettings) -> Runtime:
         cursor_secret=settings.query_token,
     )
     # 对话入口的批改口径：只读快照 + 本地暂存，收下老师的批改结果。
+    from data.feishu_adapters import (
+        FeishuHumanEvaluationStore,
+        FeishuReportConfirmationStore,
+        FeishuReportDraftStore,
+    )
     from service.workbuddy_review.service import ReviewService
     from service.workbuddy_review.settings import ReviewSettings
     from service.workbuddy_review.store import ReviewInbox
@@ -165,8 +170,12 @@ def build_runtime(settings: AppSettings) -> Runtime:
         inbox=ReviewInbox(settings.state_dir),
         settings=ReviewSettings.from_schedule(schedules),
         cursor_secret=settings.review_token,
-        bitable=infrastructure.bitable,
-        tables=tables,
+        report_drafts=FeishuReportDraftStore(
+            infrastructure.bitable, tables, organization_cache),
+        human_evaluations=FeishuHumanEvaluationStore(
+            infrastructure.bitable, tables),
+        report_confirmations=FeishuReportConfirmationStore(
+            infrastructure.bitable, tables),
     )
     workflow = Workflow1(
         store=store,
