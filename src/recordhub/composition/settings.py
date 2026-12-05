@@ -24,6 +24,68 @@ class MySqlSettings:
         return bool(self.host and self.user and self.database)
 
 
+@dataclass(frozen=True, slots=True)
+class WecomAccountSettings:
+    corp_id: str
+    secret: str
+    agent_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class WecomSettings:
+    accounts: dict[str, WecomAccountSettings]
+    base_url: str = "https://qyapi.weixin.qq.com"
+    admin_account: str = "default"
+    admin_userid: str = ""
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.accounts)
+
+
+WECOM_ENV_PREFIX = "RECORDHUB_WECOM_"
+WECOM_ENV_SUFFIXES = ("_CORPID", "_SECRET", "_AGENTID")
+
+
+def _wecom_settings_from_env() -> WecomSettings | None:
+    """账户名经大小写还原：<NAME> 形如 DEFAULT / CORP_B，对应 default / corp-b。"""
+    names: set[str] = set()
+    for key in os.environ:
+        if not key.startswith(WECOM_ENV_PREFIX):
+            continue
+        tail = key[len(WECOM_ENV_PREFIX):]
+        for suffix in WECOM_ENV_SUFFIXES:
+            if tail.endswith(suffix):
+                names.add(tail[: -len(suffix)])
+                break
+    accounts: dict[str, WecomAccountSettings] = {}
+    for name in sorted(names):
+        env_base = f"{WECOM_ENV_PREFIX}{name}"
+        corp_id = os.getenv(f"{env_base}_CORPID", "").strip()
+        secret = os.getenv(f"{env_base}_SECRET", "").strip()
+        agent_raw = os.getenv(f"{env_base}_AGENTID", "").strip()
+        if not (corp_id and secret and agent_raw):
+            raise ValueError(
+                f"企业微信账户 {name.lower().replace('_', '-')} 配置残缺：需要 "
+                f"{env_base}_CORPID、{env_base}_SECRET、{env_base}_AGENTID 三项齐全"
+            )
+        try:
+            agent_id = int(agent_raw)
+        except ValueError as exc:
+            raise ValueError(f"{env_base}_AGENTID 必须是整数：{agent_raw}") from exc
+        accounts[name.lower().replace("_", "-")] = WecomAccountSettings(
+            corp_id=corp_id, secret=secret, agent_id=agent_id
+        )
+    if not accounts:
+        return None
+    return WecomSettings(
+        accounts=accounts,
+        base_url=os.getenv("RECORDHUB_WECOM_BASE_URL", "https://qyapi.weixin.qq.com").rstrip("/"),
+        admin_account=os.getenv("RECORDHUB_WECOM_ADMIN_ACCOUNT", "").strip().lower() or "default",
+        admin_userid=os.getenv("RECORDHUB_WECOM_ADMIN_USERID", "").strip(),
+    )
+
+
 def load_env_file(path: str | Path = ".env", *, override: bool = False) -> None:
     """Load a dependency-free .env file into the process environment."""
     env_path = Path(path)
@@ -44,6 +106,7 @@ def load_env_file(path: str | Path = ".env", *, override: bool = False) -> None:
 class AppSettings:
     deepseek: DeepSeekSettings
     mysql: MySqlSettings | None = None
+    wecom: WecomSettings | None = None
     http_timeout_seconds: float = 30.0
     state_dir: str = "data/state-v2"
     schedule_config_path: str = "config/schedules.toml"
@@ -98,6 +161,7 @@ class AppSettings:
                 password=os.getenv("RECORDHUB_MYSQL_PASSWORD", ""),
                 database=os.getenv("RECORDHUB_MYSQL_DATABASE", "").strip(),
             ),
+            wecom=_wecom_settings_from_env(),
             http_timeout_seconds=float(
                 os.getenv("RECORDHUB_HTTP_TIMEOUT_SECONDS", "30")
             ),

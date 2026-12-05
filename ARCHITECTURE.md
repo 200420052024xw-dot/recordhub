@@ -140,8 +140,8 @@ external -> composition
 
 - 内部代码只创建 `NotificationRequest`，并消费 `DeliveryResult`。收件人用 `receive_account`（企微主体）+ `receive_id`（成员 userid）寻址。
 - `DeliveryContext` 显式区分 automatic、manual 和 capture 模式。
-- 企业微信适配器尚未接入：当前运行时注入 `PausedNotifications`，只记录不投递。
-- 管理员告警由 `external/observability/alerts.py` 和 `incidents.py` 单独处理，负责事故聚合、安静时段、持久化 outbox、重试和可选 AI 分析。
+- 企业微信适配器在 `external/wecom/`：`client.py` 管多主体 access_token 与文本消息，`delivery.py` 负责幂等台账、历史抑制和结果不明状态；未配置任何主体时运行时注入 `PausedNotifications`。
+- 管理员告警由 `external/observability/alerts.py` 和 `incidents.py` 单独处理，负责事故聚合、安静时段、持久化 outbox、重试和可选 AI 分析；消息通道是 `AdminAlertMessenger`（走 `RECORDHUB_WECOM_ADMIN_ACCOUNT/_USERID` 指定的主体与收件人）。
 - 通知重试不得由提示词服务或隐式全局状态承担。
 
 ## 周期分析组件规范

@@ -27,6 +27,8 @@ from recordhub.external.persistence.periodic import FilePeriodicAnalysisStateSto
 from recordhub.external.persistence.roster import FileRosterArchive
 from recordhub.external.persistence.submissions import FileAutomationReminderStore
 from recordhub.external.scheduler.apscheduler import SchedulerAdapter
+from recordhub.external.wecom.client import WeComAccount, WeComClient
+from recordhub.external.wecom.delivery import AdminAlertMessenger, WeComNotificationSender
 from recordhub.internal.kernel import AppointmentPlan
 from recordhub.internal.periodic_analysis import AnalysisSchedule
 from recordhub.internal.periodic_analysis.materials import MaterialPreparer
@@ -190,12 +192,11 @@ def build_application(
     roster = FileRosterArchive(settings.state_dir)
     snapshots = LocalSnapshots(state, roster, submission_store, evaluation_store)
     prompt_provider = BuiltinPrompts(Path("prompts"))
-    notifications = PausedNotifications()
+    transport = UrllibTransport(settings.http_timeout_seconds)
+    deepseek = DeepSeekClient(settings.deepseek, transport)
+    notifications, wecom_client = build_notifications(settings, transport)
     generator = DeepSeekStructuredGenerator(
-        PromptService(
-            DeepSeekClient(settings.deepseek, UrllibTransport(settings.http_timeout_seconds)),
-            max_attempts=settings.llm_max_attempts,
-        ),
+        PromptService(deepseek, max_attempts=settings.llm_max_attempts),
         concurrency=settings.llm_concurrency,
     )
     submissions = WorkLogSubmissionService(
@@ -248,6 +249,8 @@ def build_application(
             ),
         ),
     )
+    if wecom_client is not None and settings.wecom.admin_userid:
+        _install_admin_alerts(settings, wecom_client, deepseek, mysql_connection)
     application.scheduler = SchedulerAdapter(
         journal=AppointmentJournal(mysql_connection),
         timezone=schedules.timezone,
@@ -255,6 +258,38 @@ def build_application(
         handler=application.handle,
     )
     return application
+
+
+def build_notifications(settings: AppSettings, transport) -> tuple[object, WeComClient | None]:
+    """企微主体已配置时启用真实投递，否则保持暂停。"""
+    wecom = settings.wecom
+    if wecom is None or not wecom.configured:
+        return PausedNotifications(), None
+    client = WeComClient(
+        {
+            name: WeComAccount(account.corp_id, account.secret, account.agent_id)
+            for name, account in wecom.accounts.items()
+        },
+        transport,
+        base_url=wecom.base_url,
+    )
+    return WeComNotificationSender(client, settings.state_dir), client
+
+
+def _install_admin_alerts(settings: AppSettings, wecom_client, deepseek, connection) -> None:
+    from recordhub.external.llm.deepseek_client import DeepSeekClient as _Client
+    from recordhub.external.observability.alerts import DeepSeekAlertAnalyzer, install_admin_alerts
+
+    assert isinstance(deepseek, _Client)
+    messenger = AdminAlertMessenger(wecom_client, settings.wecom.admin_account)
+    install_admin_alerts(
+        messenger,
+        settings.wecom.admin_userid,
+        connection=connection,
+        suppress_minutes=settings.alert_summary_minutes,
+        analyzer=DeepSeekAlertAnalyzer(deepseek) if settings.alert_ai_enabled else None,
+        analysis_timeout=settings.alert_analysis_timeout_seconds,
+    )
 
 
 def _mysql_connection(settings: AppSettings) -> MySqlConnection:
