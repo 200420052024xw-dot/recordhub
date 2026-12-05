@@ -77,3 +77,15 @@ CREATE TABLE IF NOT EXISTS department_monthly_meeting_focus (
   edited_text TEXT NULL,
   FOREIGN KEY (analysis_id) REFERENCES department_analysis (analysis_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS worklog_submission_stats (
+  stat_date     DATE        NOT NULL COMMENT '统计的日志日期',
+  department_id VARCHAR(16) NOT NULL,
+  expected      INT         NOT NULL DEFAULT 0 COMMENT '应交人数（在职且属该部门）',
+  submitted     INT         NOT NULL DEFAULT 0 COMMENT '实交人数',
+  missing_ids   TEXT        NULL     COMMENT '未交 person_id，逗号分隔',
+  snapshot_kind VARCHAR(16) NOT NULL COMMENT 't2200 / t2300 / final',
+  captured_at   DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (stat_date, department_id, snapshot_kind),
+  CONSTRAINT fk_worklog_stats_department FOREIGN KEY (department_id) REFERENCES org_department (department_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='日志提交统计快照';

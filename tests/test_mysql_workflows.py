@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock
 
 from recordhub.external.persistence.mysql_submissions import MySqlSubmissionInbox
-from recordhub.internal.worklog import WorkLogSubmission
+from recordhub.internal.worklog import WorkLog, WorkLogSubmission
 
 
 class MySqlFormalLogTests(TestCase):
@@ -25,3 +25,31 @@ class MySqlFormalLogTests(TestCase):
         self.assertNotIn("submission_id=", sql.partition("ON DUPLICATE KEY UPDATE")[2])
         self.assertEqual(len(values), 2)
         self.assertNotEqual(values[0][0], values[1][0])
+
+
+class MySqlSubmissionStatsTests(TestCase):
+    def test_publish_upserts_department_rows_with_comma_separated_missing(self):
+        from recordhub.external.persistence.mysql_submission_stats import MySqlSubmissionStats
+        from recordhub.internal.organization import Department, Organization, Person
+
+        connection = MagicMock()
+        cursor = connection.transaction.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        organization = Organization(
+            persons=[
+                Person(person_id="P1", name="甲", role="基层学生", department_id="D1"),
+                Person(person_id="P2", name="乙", role="基层学生", department_id="D1"),
+            ],
+            departments=[Department(department_id="D1", name="D1部门", minister_id="M1")],
+        )
+        logs = [WorkLog(log_id="l1", person_id="P1", department_id="D1",
+                        submitted_at=datetime(2026, 12, 4, tzinfo=timezone.utc),
+                        progress="p", difficulties="d", reflection="r", other="o")]
+        result = MySqlSubmissionStats(connection).publish(
+            date(2026, 12, 4), organization, logs, kind="t2200",
+        )
+        self.assertEqual("ok", result["status"])
+        sql, values = cursor.executemany.call_args.args
+        self.assertIn("ON DUPLICATE KEY UPDATE", sql)
+        row = values[0]
+        self.assertEqual(("2026-12-04", "D1", 2, 1, "P2", "t2200"),
+                         (str(row[0]), row[1], row[2], row[3], row[4], row[5]))

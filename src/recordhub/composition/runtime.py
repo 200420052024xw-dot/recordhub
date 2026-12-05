@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -18,6 +19,7 @@ from recordhub.external.persistence.mysql_organization import (
     MySqlOrganizationDirectory,
 )
 from recordhub.external.persistence.mysql_submissions import MySqlSubmissionInbox
+from recordhub.external.persistence.mysql_submission_stats import MySqlSubmissionStats
 from recordhub.external.persistence.local_workflow_services import BuiltinPrompts, LocalSnapshots, PausedNotifications
 from recordhub.external.persistence.mysql_analysis import MySqlAnalysisStore
 from recordhub.external.persistence.mysql_worklog_reviews import MySqlWorklogReviews
@@ -28,8 +30,10 @@ from recordhub.external.persistence.roster import FileRosterArchive
 from recordhub.external.persistence.submissions import FileAutomationReminderStore
 from recordhub.external.scheduler.apscheduler import SchedulerAdapter
 from recordhub.external.wecom.client import WeComAccount, WeComClient
+from recordhub.external.wecom.bot import BotAccount, WeComBotClient
 from recordhub.external.wecom.delivery import AdminAlertMessenger, WeComNotificationSender
 from recordhub.internal.kernel import AppointmentPlan
+from recordhub.internal.notification import DeliveryContext, DeliveryMode
 from recordhub.internal.periodic_analysis import AnalysisSchedule
 from recordhub.internal.periodic_analysis.materials import MaterialPreparer
 from recordhub.internal.periodic_analysis.planning import plan_periodic_day
@@ -39,6 +43,7 @@ from recordhub.internal.periodic_analysis.skills import SkillRunner
 from recordhub.internal.organization import OrganizationDirectory
 from recordhub.internal.worklog import DailySnapshot
 from recordhub.internal.worklog.planning import plan_worklog_day
+from recordhub.internal.worklog.reminders import WorklogReminderService
 from recordhub.internal.worklog.policy import WorkLogPolicy
 from recordhub.internal.worklog.query import WorkLogQueryService
 from recordhub.internal.worklog.review import ReviewPolicy, WorkLogReviewService
@@ -68,7 +73,9 @@ class Application:
     reviews: WorkLogReviewService
     periodic: PeriodicAnalysisService
     web: WebServices
+    reminders: WorklogReminderService | None = None
     scheduler: SchedulerAdapter | None = None
+    wecom_client: WeComClient | None = None
 
     def handle(self, action: str, payload: dict[str, object]) -> None:
         if action == "worklog.statistics":
@@ -76,12 +83,50 @@ class Application:
         elif action == "worklog.generate":
             self.worklogs.start(date.fromisoformat(str(payload["target_date"])))
         elif action == "worklog.review":
-            self.worklogs.send_notifications(
-                date.fromisoformat(str(payload["target_date"])),
-                "review",
+            day = date.fromisoformat(str(payload["target_date"]))
+            result = self.worklogs.send_notifications(
+                day, "review", context=DeliveryContext(mode=DeliveryMode.AUTOMATIC, target_date=day),
             )
+            _retry_unready_reviews(result)
         elif action == "worklog.merge_reviews":
             self.reviews.merge(date.fromisoformat(str(payload["target_date"])))
+        elif action == "worklog.finalize_day":
+            review_date = date.fromisoformat(str(payload["target_date"]))
+            # 定稿链：人工评价合并 → 自动定稿（含最终评价）→ 反馈与督办通知。
+            # 任何一步失败抛错，交给调度器按预约重试；各通知有幂等键不会重发。
+            self.reviews.merge(review_date)
+            result = self.worklogs.finalize_pending_confirmations(review_date)
+            if result.get("status") in {"not_ready", "waiting"} or result.get("errors"):
+                raise RuntimeError(f"定稿链未完成：{json.dumps(result, ensure_ascii=False, default=str)}")
+            if self.reminders is not None:
+                self.reminders.student_feedback(review_date)
+                self.reminders.accountability(review_date)
+        elif action == "worklog.remind_unsubmitted":
+            if self.reminders is None:
+                return
+            self.reminders.remind_unsubmitted(
+                date.fromisoformat(str(payload["target_date"])),
+                kind=str(payload.get("kind", "t2200")),
+            )
+        elif action == "worklog.minister_report":
+            if self.reminders is None:
+                return
+            self.reminders.morning_report(date.fromisoformat(str(payload["target_date"])))
+        elif action == "worklog.minister_remind":
+            if self.reminders is None:
+                return
+            self.reminders.minister_remind(
+                date.fromisoformat(str(payload["target_date"])),
+                final=bool(payload.get("final", False)),
+            )
+        elif action == "worklog.student_feedback":
+            if self.reminders is None:
+                return
+            self.reminders.student_feedback(date.fromisoformat(str(payload["target_date"])))
+        elif action == "worklog.accountability":
+            if self.reminders is None:
+                return
+            self.reminders.accountability(date.fromisoformat(str(payload["target_date"])))
         elif action == "worklog.close":
             self.worklogs.finalize_pending_confirmations(
                 date.fromisoformat(str(payload["target_date"]))
@@ -97,8 +142,13 @@ class Application:
                 self.periodic.start(kind, date.fromisoformat(str(payload["scheduled_date"])))
         elif action == "periodic.close":
             self.periodic.finalize_due()
-        elif action == "prompt.review":
-            return
+        elif action == "periodic.review":
+            day = date.fromisoformat(str(payload["scheduled_date"]))
+            result = self.periodic.send_notifications(
+                day, "review", str(payload["kind"]),
+                context=DeliveryContext(mode=DeliveryMode.AUTOMATIC, target_date=day),
+            )
+            _retry_unready_reviews(result)
         elif action == "organization.refresh":
             self.organization.refresh()
         elif action == "state.cleanup":
@@ -113,18 +163,33 @@ class Application:
     def stop_background(self) -> None:
         if self.scheduler is not None:
             self.scheduler.stop()
+        if self.wecom_client is not None:
+            self.wecom_client.close()
+
+
+def _retry_unready_reviews(result: dict[str, object]) -> None:
+    messages = result.get("messages")
+    if isinstance(messages, list) and any(item.get("status") == "not_ready" for item in messages):
+        raise RuntimeError("待审内容尚未生成，稍后重试通知")
 
 
 def _worklog_policy(schedules: ScheduleConfig, settings: AppSettings) -> WorkLogPolicy:
     daily = schedules.workflows["workflow1_daily"]
+    wecom_ready = bool(settings.wecom and settings.wecom.configured)
     return WorkLogPolicy(
         run_at=daily.time,
         material_days_ago=int(daily.options.get("material_days_ago", 1)),
-        review_merge_at="",
-        statistics_scheduled=False,
+        statistics_scheduled=True,
+        statistics_at=str(daily.options.get("stats_final_at", "")),
         auto_advance_at=str(daily.options.get("auto_advance_at", "")),
-        notify_at="",
+        finalize_chain_at=str(daily.options.get("finalize_at", "")),
+        notify_at=str(daily.options.get("notify_at", "")) if wecom_ready else "",
         report_notify_at="",
+        morning_report_at=str(daily.options.get("morning_report_at", "")) if wecom_ready else "",
+        remind_unsubmitted_at=str(daily.options.get("remind_unsubmitted_at", "")) if wecom_ready else "",
+        remind_unsubmitted_final_at=str(daily.options.get("remind_unsubmitted_final_at", "")) if wecom_ready else "",
+        minister_remind_at=str(daily.options.get("minister_remind_at", "")) if wecom_ready else "",
+        minister_remind_final_at=str(daily.options.get("minister_remind_final_at", "")) if wecom_ready else "",
         llm_retry_interval_minutes=settings.llm_retry_interval_minutes,
         llm_retry_limit=settings.llm_retry_limit,
         batch_limit=settings.llm_batch_size,
@@ -159,6 +224,8 @@ def _periodic_policy(schedules: ScheduleConfig, settings: AppSettings) -> Period
         source = schedules.workflows[name]
         options = dict(source.options)
         options["run_at"] = source.time
+        if not (settings.wecom and settings.wecom.configured):
+            options.pop("notify_at", None)
         converted[kind] = AnalysisSchedule(
             enabled=source.enabled,
             schedule_type=cast(
@@ -204,11 +271,12 @@ def build_application(
         reminders=FileAutomationReminderStore(settings.state_dir),
         policy=_submission_policy(schedules),
     )
+    stats_store = MySqlSubmissionStats(mysql_connection)
     worklogs = DailyReviewService(
         clock=clock, organization=organization, logs=submission_store, state=state,
         evaluations=evaluation_store, roster=roster,
         prompts=prompt_provider, generator=generator, documents=None, reports=None,
-        statistics=None, submissions=None, notifications=notifications,
+        statistics=stats_store, submissions=None, notifications=notifications,
         policy=_worklog_policy(schedules, settings),
         sync_frozen_drafts=evaluation_store.sync_drafts,
     )
@@ -229,6 +297,14 @@ def build_application(
         documents=None, notifications=notifications, policy=_periodic_policy(schedules, settings),
     )
 
+    reminders = None
+    if wecom_client is not None:
+        reminders = WorklogReminderService(
+            clock=clock, organization=organization, inbox=submission_store,
+            notifications=notifications, stats=stats_store, snapshots=state,
+            web_base_url=settings.web_base_url,
+            supervisor_userid=settings.review_supervisor_userid,
+        )
     application = Application(
         settings=settings,
         schedules=schedules,
@@ -239,6 +315,7 @@ def build_application(
         queries=queries,
         reviews=reviews,
         periodic=periodic,
+        reminders=reminders,
         web=WebServices(
             sign_in=WebSignIn(organization=organization),
             today=WebTodayService(
@@ -257,6 +334,7 @@ def build_application(
         planner=lambda day: _plan_day(application, day),
         handler=application.handle,
     )
+    application.wecom_client = wecom_client
     return application
 
 
@@ -265,6 +343,9 @@ def build_notifications(settings: AppSettings, transport) -> tuple[object, WeCom
     wecom = settings.wecom
     if wecom is None or not wecom.configured:
         return PausedNotifications(), None
+    bots = WeComBotClient({
+        name: BotAccount(account.bot_id, account.secret) for name, account in wecom.bot_accounts.items()
+    }) if wecom.bot_accounts else None
     client = WeComClient(
         {
             name: WeComAccount(account.corp_id, account.secret, account.agent_id)
@@ -272,6 +353,7 @@ def build_notifications(settings: AppSettings, transport) -> tuple[object, WeCom
         },
         transport,
         base_url=wecom.base_url,
+        bots=bots,
     )
     return WeComNotificationSender(client, settings.state_dir), client
 

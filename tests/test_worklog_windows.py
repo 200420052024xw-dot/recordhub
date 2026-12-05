@@ -341,7 +341,9 @@ class ScheduleValidationTests(unittest.TestCase):
         self.assertEqual(reminder.options["submit_opens_at"], "00:00")
         self.assertEqual(reminder.options["submit_closes_at"], "23:59")
         daily = config.workflows["workflow1_daily"]
-        self.assertEqual(daily.options["auto_advance_at"], "22:40")
+        # 自动定稿闸门 = 审核截止时间；定稿链在截止后立即启动。
+        self.assertEqual(daily.options["auto_advance_at"], "22:30")
+        self.assertEqual(daily.options["finalize_at"], "22:35")
         self.assertEqual(daily.options["report_notify_at"], "22:50")
         self.assertEqual(
             config.workflows["s04_progress"].options["confirmation_time"], "22:30"

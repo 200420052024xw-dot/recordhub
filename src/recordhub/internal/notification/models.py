@@ -29,7 +29,7 @@ class NotificationRequest(StrictModel):
     receive_id: str
     message: str
     workflow: Literal["worklog", "periodic_analysis", "system"]
-    message_type: Literal["review", "report", "alert"]
+    message_type: Literal["review", "report", "alert", "reminder"]
     kind: str = "all"
 
 

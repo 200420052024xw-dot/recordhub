@@ -229,8 +229,8 @@ class AdminAlertHandler(logging.Handler):
         def finish():
             self.analysis_worker.join()
             self.worker.join()
+            # 连接按线程管理（MySqlConnection），随线程消亡；这里只释放任务租约。
             self.store.release(self.owner)
-            self.store.db.close()
         if self.analysis_worker.is_alive() or self.worker.is_alive():
             threading.Thread(target=finish, name="alert-shutdown", daemon=True).start()
         else:

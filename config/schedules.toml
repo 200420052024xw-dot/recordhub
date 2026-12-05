@@ -17,15 +17,23 @@ notify_at = "08:00"
 # 人工评价当天向老师发送部门汇总报告的时间。报告晚于该时间生成则生成后立即发送。
 # 审核 22:30 截止，22:40 定稿，22:50 统一推送。
 report_notify_at = "22:50"
-# 次日人工评价定稿时间；到点后使用现有 AI 结果放行，留空则不自动放行。
-# 审核 22:30 截止，10 分钟后定稿。
-auto_advance_at = "22:40"
+# 审核截止时间：过了这个点评审批改不再受理，也是自动定稿的闸门。
+auto_advance_at = "22:30"
 
-# 每天检查审核结果为空的新 Skill，并在 Workflow1 启动前更新个人 Prompt 缓存。
-[workflows.skill_prompt_review]
-enabled = true
-schedule_type = "daily"
-time = "00:55"
+# 审核截止后的定稿链启动时间：合并人工评价 → 自动定稿 → 学生反馈与督办通知
+# 一口气完成，通知随后立刻发出；失败由调度器按预约重试。
+finalize_at = "22:35"
+
+# 提交统计定版快照：次日 00:10 锁定前一天最终提交情况（供晨报与审计）。
+stats_final_at = "00:10"
+# 部长晨报：昨日提交情况 + 待审批数量 + 入口链接。
+morning_report_at = "08:30"
+# 未交日志成员提醒：22:00 常规一轮、23:00 临截止一轮。
+remind_unsubmitted_at = "22:00"
+remind_unsubmitted_final_at = "23:00"
+# 部长审批提醒：22:00 常规一轮、22:20 临截止一轮。
+minister_remind_at = "22:00"
+minister_remind_final_at = "22:20"
 
 # S04 首次自动运行以服务器上 Workflow2 的首次启用日为基准；
 # 启用后的第一个完整自然日起累计 3 天，此后每 3 天执行一次。

@@ -23,7 +23,57 @@ def plan_worklog_day(scheduled_day: date, policy: WorkLogPolicy) -> list[Appoint
                 key=f"worklog.statistics:{target}",
                 action="worklog.statistics",
                 payload=payload,
-                due_at=_moment(scheduled_day, policy.run_at),
+                due_at=_moment(scheduled_day, policy.statistics_at or policy.run_at),
+                expires_at=end,
+            )
+        )
+    if policy.morning_report_at:
+        plans.append(
+            AppointmentPlan(
+                key=f"worklog.morning_report:{target}",
+                action="worklog.minister_report",
+                payload=payload,
+                due_at=_moment(scheduled_day, policy.morning_report_at),
+                expires_at=end,
+            )
+        )
+    if policy.remind_unsubmitted_at:
+        plans.append(
+            AppointmentPlan(
+                key=f"worklog.remind:{scheduled_day}:t2200",
+                action="worklog.remind_unsubmitted",
+                payload={"target_date": scheduled_day.isoformat(), "kind": "t2200"},
+                due_at=_moment(scheduled_day, policy.remind_unsubmitted_at),
+                expires_at=end,
+            )
+        )
+    if policy.remind_unsubmitted_final_at:
+        plans.append(
+            AppointmentPlan(
+                key=f"worklog.remind:{scheduled_day}:t2300",
+                action="worklog.remind_unsubmitted",
+                payload={"target_date": scheduled_day.isoformat(), "kind": "t2300"},
+                due_at=_moment(scheduled_day, policy.remind_unsubmitted_final_at),
+                expires_at=end,
+            )
+        )
+    if policy.minister_remind_at:
+        plans.append(
+            AppointmentPlan(
+                key=f"worklog.minister_remind:{target}:early",
+                action="worklog.minister_remind",
+                payload=dict(payload, final=False),
+                due_at=_moment(scheduled_day, policy.minister_remind_at),
+                expires_at=end,
+            )
+        )
+    if policy.minister_remind_final_at:
+        plans.append(
+            AppointmentPlan(
+                key=f"worklog.minister_remind:{target}:final",
+                action="worklog.minister_remind",
+                payload=dict(payload, final=True),
+                due_at=_moment(scheduled_day, policy.minister_remind_final_at),
                 expires_at=end,
             )
         )
@@ -47,24 +97,14 @@ def plan_worklog_day(scheduled_day: date, policy: WorkLogPolicy) -> list[Appoint
                 expires_at=cutoff or end,
             )
         )
-    if policy.review_merge_at:
+    if policy.finalize_chain_at:
         plans.append(
             AppointmentPlan(
-                key=f"worklog.merge:{target}",
-                action="worklog.merge_reviews",
+                key=f"worklog.finalize:{target}",
+                action="worklog.finalize_day",
                 payload=payload,
-                due_at=_moment(scheduled_day, policy.review_merge_at),
+                due_at=_moment(scheduled_day, policy.finalize_chain_at),
                 expires_at=cutoff or end,
-            )
-        )
-    if cutoff is not None:
-        plans.append(
-            AppointmentPlan(
-                key=f"worklog.close:{target}",
-                action="worklog.close",
-                payload=payload,
-                due_at=cutoff,
-                expires_at=end,
             )
         )
     if policy.report_notify_at:

@@ -3,6 +3,7 @@ from recordhub.external.persistence.mysql_organization import MySqlConnection
 
 WORKFLOW_TABLES = frozenset({
     "worklog_ai_evaluation", "worklog_review_task", "worklog_review_submission",
+    "worklog_submission_stats",
     "analysis_cycle", "department_analysis", "department_stage_progress",
     "department_monthly_personnel", "department_monthly_ideas", "department_monthly_meeting_focus",
 })

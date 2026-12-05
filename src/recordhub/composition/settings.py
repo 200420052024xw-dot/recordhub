@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from recordhub.external.llm.settings import DeepSeekSettings
@@ -32,19 +32,26 @@ class WecomAccountSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class WecomBotSettings:
+    bot_id: str
+    secret: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class WecomSettings:
     accounts: dict[str, WecomAccountSettings]
     base_url: str = "https://qyapi.weixin.qq.com"
     admin_account: str = "default"
     admin_userid: str = ""
+    bot_accounts: dict[str, WecomBotSettings] = field(default_factory=dict)
 
     @property
     def configured(self) -> bool:
-        return bool(self.accounts)
+        return bool(self.accounts or self.bot_accounts)
 
 
 WECOM_ENV_PREFIX = "RECORDHUB_WECOM_"
-WECOM_ENV_SUFFIXES = ("_CORPID", "_SECRET", "_AGENTID")
+WECOM_ENV_SUFFIXES = ("_BOT_SECRET", "_BOT_ID", "_CORPID", "_SECRET", "_AGENTID")
 
 
 def _wecom_settings_from_env() -> WecomSettings | None:
@@ -59,11 +66,22 @@ def _wecom_settings_from_env() -> WecomSettings | None:
                 names.add(tail[: -len(suffix)])
                 break
     accounts: dict[str, WecomAccountSettings] = {}
+    bot_accounts: dict[str, WecomBotSettings] = {}
     for name in sorted(names):
         env_base = f"{WECOM_ENV_PREFIX}{name}"
+        alias = name.lower().replace("_", "-")
+        bot_id = os.getenv(f"{env_base}_BOT_ID", "").strip()
+        bot_secret = os.getenv(f"{env_base}_BOT_SECRET", "").strip()
+        if bot_id or bot_secret:
+            if not (bot_id and bot_secret):
+                raise ValueError(f"企业微信机器人 {alias} 需同时配置 BOT_ID 和 BOT_SECRET")
+            bot_accounts[alias] = WecomBotSettings(bot_id, bot_secret)
+            continue
         corp_id = os.getenv(f"{env_base}_CORPID", "").strip()
         secret = os.getenv(f"{env_base}_SECRET", "").strip()
         agent_raw = os.getenv(f"{env_base}_AGENTID", "").strip()
+        if not (corp_id or secret or agent_raw):
+            continue
         if not (corp_id and secret and agent_raw):
             raise ValueError(
                 f"企业微信账户 {name.lower().replace('_', '-')} 配置残缺：需要 "
@@ -73,13 +91,14 @@ def _wecom_settings_from_env() -> WecomSettings | None:
             agent_id = int(agent_raw)
         except ValueError as exc:
             raise ValueError(f"{env_base}_AGENTID 必须是整数：{agent_raw}") from exc
-        accounts[name.lower().replace("_", "-")] = WecomAccountSettings(
+        accounts[alias] = WecomAccountSettings(
             corp_id=corp_id, secret=secret, agent_id=agent_id
         )
-    if not accounts:
+    if not (accounts or bot_accounts):
         return None
     return WecomSettings(
         accounts=accounts,
+        bot_accounts=bot_accounts,
         base_url=os.getenv("RECORDHUB_WECOM_BASE_URL", "https://qyapi.weixin.qq.com").rstrip("/"),
         admin_account=os.getenv("RECORDHUB_WECOM_ADMIN_ACCOUNT", "").strip().lower() or "default",
         admin_userid=os.getenv("RECORDHUB_WECOM_ADMIN_USERID", "").strip(),
@@ -143,6 +162,10 @@ class AppSettings:
     review_token: str = ""
     # 网页端会话 cookie 的签名密钥；留空时网页端点 503 不可用。
     web_session_secret: str = ""
+    # 网页端入口地址：通知消息里的「填写入口 / 审批入口 / 详情」链接都指向这里。
+    web_base_url: str = ""
+    # 评价督办收件人（总督查）的企微 userid；留空时部长未审核名单不发。
+    review_supervisor_userid: str = ""
 
     @classmethod
     def from_env(cls) -> "AppSettings":
@@ -203,6 +226,8 @@ class AppSettings:
             query_token=os.getenv("RECORDHUB_QUERY_TOKEN", "").strip(),
             review_token=os.getenv("RECORDHUB_REVIEW_TOKEN", "").strip(),
             web_session_secret=os.getenv("RECORDHUB_WEB_SESSION_SECRET", "").strip(),
+            web_base_url=os.getenv("RECORDHUB_WEB_BASE_URL", "").strip().rstrip("/"),
+            review_supervisor_userid=os.getenv("RECORDHUB_REVIEW_SUPERVISOR_USERID", "").strip(),
         )
 
     def missing_variables(self) -> list[str]:
