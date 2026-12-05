@@ -104,7 +104,7 @@ class WorklogReminderService:
             else:
                 message = f"【日志提醒】您 {date_cn(target_date)} 的工作日志还未提交，请尽快填写。"
             if self.web_base_url:
-                message += f"\n填写入口：{self.web_base_url}/submit"
+                message += f"\n填写入口：{self.web_base_url}"
             message += "\n今晚 23:59 截止。"
             results.append(
                 self._send(f"{target_date}:REMIND:{person.person_id}:{kind}", person.notify_target(),
@@ -150,7 +150,7 @@ class WorklogReminderService:
                 f"今日待审批：{pending} 条（22:30 截止）。",
             ]
             if self.web_base_url:
-                lines.append(f"审批入口：{self.web_base_url}/review")
+                lines.append(f"审批入口：{self.web_base_url}")
             results.append(
                 self._send(f"{review_date}:MORNING:{department.department_id}",
                            minister.notify_target(), "\n".join(lines), "reminder",
@@ -187,7 +187,7 @@ class WorklogReminderService:
                     "22:30 截止。"
                 )
             if self.web_base_url:
-                message += f"\n审批入口：{self.web_base_url}/review"
+                message += f"\n审批入口：{self.web_base_url}"
             slot = "final" if final else "early"
             results.append(
                 self._send(f"{review_date}:MINISTER_REMIND:{evaluator_id}:{slot}",
@@ -228,7 +228,7 @@ class WorklogReminderService:
                 + "\n---\n".join(texts)
             )
             if self.web_base_url:
-                message += f"\n详情：{self.web_base_url}/"
+                message += f"\n详情：{self.web_base_url}"
             results.append(
                 self._send(f"{review_date}:FEEDBACK:{person_id}", student.notify_target(),
                            message, "report", review_date, context)

@@ -125,7 +125,7 @@ class RemindUnsubmittedTests(unittest.TestCase):
         self.assertIn("b1user", notified)
         content = {request.receive_id: request.message for request in notifications.requests}
         self.assertIn("还未提交", content["s2user"])
-        self.assertIn("填写入口：https://w.jxselab.com/recordhub/submit", content["s2user"])
+        self.assertIn("填写入口：https://w.jxselab.com/recordhub", content["s2user"])
         self.assertEqual("t2200", result["kind"])
         self.assertEqual(5, result["missing"])  # 除 S1 外全员未交（含部长）
         self.assertIn((REVIEW_DAY, "t2200"), service.stats.published)
@@ -156,7 +156,7 @@ class MorningReportTests(unittest.TestCase):
         self.assertIn("应交 4 人", by_user["m1user"])  # D1: M1/B1/S1/S2（部长也交日志）
         self.assertIn("实交 1 人", by_user["m1user"])
         self.assertIn("未交：张骨干、王部长、学生乙", by_user["m1user"])
-        self.assertIn("审批入口：https://w.jxselab.com/recordhub/review", by_user["m1user"])
+        self.assertIn("审批入口：https://w.jxselab.com/recordhub", by_user["m1user"])
 
 
 class MinisterRemindTests(unittest.TestCase):
