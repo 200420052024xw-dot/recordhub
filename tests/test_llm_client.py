@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import unittest
 
-from config.settings import DeepSeekSettings
-from llm.client import DeepSeekClient
-from tool.errors import StructuredOutputError
-from tool.http import HttpResponse
+from recordhub.external.errors import StructuredOutputError
+from recordhub.external.http.transport import HttpResponse
+from recordhub.external.llm.deepseek_client import DeepSeekClient
+from recordhub.external.llm.settings import DeepSeekSettings
 
 
 def _payload(content: str, finish_reason: str = "stop") -> dict:

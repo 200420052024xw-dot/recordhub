@@ -4,33 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recordhub"
-version = "0.1.0"
-description = "Feishu-based team record and analysis infrastructure"
+version = "2.0.0"
+description = "Web and MySQL based team record and analysis infrastructure"
 requires-python = ">=3.11"
 dependencies = [
     "apscheduler>=3.10,<4",
     "fastapi>=0.115,<1",
-    "lark-oapi>=1.4,<2",
     "pydantic>=2.9,<3",
+    "pymysql>=1.1,<2",
     "tzdata>=2024.1",
     "uvicorn>=0.30,<1",
 ]
 
-[tool.setuptools]
-packages = [
-    "config",
-    "data",
-    "schema",
-    "workflow1",
-    "service",
-    "service.workbuddy_query",
-    "service.workbuddy_review",
-    "tool",
-    "llm",
-    "workflow2",
-]
-package-dir = {workflow1 = "src/workflow1", workflow2 = "src/workflow2", service = "service", tool = "tool", llm = "llm"}
-py-modules = ["main"]
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["recordhub*"]
+
+[tool.setuptools.package-data]
+"recordhub.external.web" = ["static/*.html", "static/css/*.css", "static/js/*.js"]
+"recordhub.external.persistence" = ["*.sql"]
 
 [project.scripts]
-recordhub = "main:main"
+recordhub = "recordhub.composition.entrypoint:main"

@@ -1,0 +1,71 @@
+/* 设计令牌：与原型保持一致。 */
+:root {
+      color-scheme: light;
+      /* ── 色板：Apple 风格。强调色只有一支系统蓝 ── */
+      --rh-black: #000000;
+      --rh-bg: #f5f5f7;
+      --rh-surface: #ffffff;
+      --rh-fg: #1d1d1f;
+      --rh-muted: #636368;
+      --rh-faint: #86868b;
+      --rh-accent: #0071e3;
+      --rh-accent-hover: #0077ed;
+      --rh-on-accent: #ffffff;
+      --rh-success: #34c759;
+      --rh-danger: #ff3b30;
+
+      /* ── 字体：全站一族，用设备自带的 ── */
+      --rh-font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+      --rh-font-display: var(--rh-font);
+
+      /* ── 字号：12 / 14 / 17 / 24 / 40 ── */
+      --rh-fs-display: 40px;
+      --rh-fs-h1: 24px;
+      --rh-fs-body: 17px;
+      --rh-fs-small: 14px;
+      --rh-fs-tiny: 12px;
+
+      /* ── 字重与字距 ── */
+      --rh-w-regular: 400;
+      --rh-w-medium: 500;
+      --rh-w-semibold: 600;
+      --rh-ls-display: -0.025em;
+      --rh-ls-heading: -0.015em;
+      --rh-ls-label: 0.01em;
+
+      /* ── 间距：8px 网格 ── */
+      --rh-s1: 4px;
+      --rh-s2: 8px;
+      --rh-s3: 12px;
+      --rh-s4: 16px;
+      --rh-s5: 24px;
+      --rh-s6: 32px;
+      --rh-s7: 48px;
+      --rh-s8: 64px;
+      --rh-s9: 96px;
+
+      /* ── 圆角：卡片 24 / 输入 12 / 按钮 999 ── */
+      --rh-r-card: 24px;
+      --rh-r-input: 12px;
+      --rh-r-pill: 999px;
+      --rh-r-screen: 44px;
+
+      /* ── 细线、填充与阴影：都由黑色或系统蓝加透明度而来 ── */
+      --rh-hairline: rgba(0, 0, 0, 0.08);
+      --rh-fill: rgba(0, 0, 0, 0.06);
+      --rh-fill-hover: rgba(0, 0, 0, 0.1);
+      --rh-text-disabled: rgba(0, 0, 0, 0.6);
+      --rh-nav: rgba(255, 255, 255, 0.72);
+      --rh-shadow-card: 0 4px 12px rgba(0, 0, 0, 0.04);
+      --rh-shadow-lift: 0 20px 40px rgba(0, 0, 0, 0.08);
+      --rh-shadow-glow: 0 4px 14px rgba(0, 113, 227, 0.3);
+      --rh-shadow-glow-hover: 0 8px 24px rgba(0, 113, 227, 0.4);
+      --rh-shadow-thumb: 0 3px 8px rgba(0, 0, 0, 0.12), 0 1px 1px rgba(0, 0, 0, 0.04);
+      --rh-shadow-device: 0 0 0 1px rgba(0, 0, 0, 0.04), 0 30px 80px rgba(0, 0, 0, 0.12), 0 8px 24px rgba(0, 0, 0, 0.06);
+
+      /* ── 动效：500ms 缓入缓出留给整屏与菜单；控件上的位移 240ms，按下 120ms ── */
+      --rh-d-press: 120ms;
+      --rh-d-move: 240ms;
+      --rh-d-motion: 500ms;
+      --rh-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+    }

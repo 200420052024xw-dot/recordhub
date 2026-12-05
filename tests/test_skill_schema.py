@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from workflow2.skills import MeetingFocusItem
+from recordhub.internal.periodic_analysis.skills import MeetingFocusItem
 
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 

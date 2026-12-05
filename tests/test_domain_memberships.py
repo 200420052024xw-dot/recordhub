@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import unittest
 
-from data.repositories import OrganizationRepository
-from schema import Department, Membership, Organization, Person
+from recordhub.internal.organization import Department, Membership, Organization, Person
+from recordhub.internal.organization.rules import backbone_missing_wecom_userid
 
 
 def person(pid, name, role, department_id, leader_id, memberships=None,
-           open_id=None):
+           wecom_userid=None):
     return Person(person_id=pid, name=name, role=role,
                   department_id=department_id, leader_id=leader_id,
-                  memberships=memberships or [], open_id=open_id)
+                  memberships=memberships or [], wecom_userid=wecom_userid)
 
 
 class OrganizationMembershipTests(unittest.TestCase):
@@ -42,30 +42,30 @@ class OrganizationMembershipTests(unittest.TestCase):
         self.assertEqual([p.person_id for p in org.subordinates()["M1"]], ["XU"])
 
 
-class OpenIdAnomalyTests(unittest.TestCase):
+class WecomUseridAnomalyTests(unittest.TestCase):
     @staticmethod
-    def organization(backbone_open_id):
+    def organization(backbone_wecom_userid):
         return Organization(
             persons=[
-                person("M1", "部长", "部长", "D1", "", open_id="ou_m"),
+                person("M1", "部长", "部长", "D1", "", wecom_userid="m1"),
                 person("B1", "骨干", "骨干学生", "D1", "M1",
-                       open_id=backbone_open_id),
+                       wecom_userid=backbone_wecom_userid),
                 person("S1", "基层", "基层学生", "D1", "B1"),
-                person("TL", "负责人", "团队负责人", "", "", open_id="ou_tl"),
+                person("TL", "负责人", "团队负责人", "", "", wecom_userid="tl"),
             ],
             departments=[Department(department_id="D1", name="一部",
                                     minister_id="M1")],
             team_leader_id="TL",
         )
 
-    def test_backbone_needs_open_id(self):
-        org = self.organization(backbone_open_id=None)
-        missing = OrganizationRepository.backbone_missing_open_id(org.persons)
+    def test_backbone_needs_wecom_userid(self):
+        org = self.organization(backbone_wecom_userid=None)
+        missing = backbone_missing_wecom_userid(org.persons)
         self.assertIn("B1", [person.person_id for person in missing])
 
-    def test_plain_student_does_not_need_open_id(self):
-        org = self.organization(backbone_open_id="ou_b")
-        missing = OrganizationRepository.backbone_missing_open_id(org.persons)
+    def test_plain_student_does_not_need_wecom_userid(self):
+        org = self.organization(backbone_wecom_userid="b1")
+        missing = backbone_missing_wecom_userid(org.persons)
         self.assertNotIn("S1", [person.person_id for person in missing])
 
 

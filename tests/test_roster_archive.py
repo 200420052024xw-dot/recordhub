@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from datetime import date, datetime, timezone
 
-from schema import Department, Membership, Organization, Person, WorkLog
-from workflow1.models import DailySnapshot
-from workflow1.roster import RosterStore
+from recordhub.external.persistence.roster import FileRosterArchive
+from recordhub.internal.organization import Department, Membership, Organization, Person
+from recordhub.internal.worklog import DailySnapshot, WorkLog
 
 
 class RosterArchiveTests(unittest.TestCase):
@@ -32,7 +32,7 @@ class RosterArchiveTests(unittest.TestCase):
             submission_status={}, created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc))
         with tempfile.TemporaryDirectory() as root:
-            store = RosterStore(root)
+            store = FileRosterArchive(root)
             store.save(snapshot)
             loaded = store.load_organization(day)
         self.assertIsNotNone(loaded)

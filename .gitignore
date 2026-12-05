@@ -38,3 +38,8 @@ docs/skill-query/SKILL.md
 # Deployment branch: local reference documents are not server inputs.
 /docs/
 /prompts/README.md
+
+# Runtime state, scratch edits and local roster exports (may contain personal data)
+data/state-v2/
+.tmp_edit/
+exports/

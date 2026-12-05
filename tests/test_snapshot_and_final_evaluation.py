@@ -3,11 +3,11 @@ from __future__ import annotations
 import unittest
 from datetime import date, datetime, timezone
 
-from schema import Department, Membership, Organization, Person, WorkLog
-from workflow1.final_evaluation import render_final_evaluation
-from workflow1.models import UnitStatus
-from workflow1.snapshot import SnapshotBuilder
-from workflow1.units import unit_key, units_for_log
+from recordhub.internal.organization import Department, Membership, Organization, Person
+from recordhub.internal.worklog import LogEvaluationState, UnitStatus, WorkLog
+from recordhub.internal.worklog.final_evaluation import render_final_evaluation
+from recordhub.internal.worklog.snapshot import SnapshotBuilder
+from recordhub.internal.worklog.units import unit_key, units_for_log
 
 
 def make_org():
@@ -27,23 +27,45 @@ def make_org():
     ])
 
 
-def make_snapshot():
+def make_log(log_id, department_id=None):
+    return WorkLog(
+        log_id=log_id,
+        submitted_at=datetime(2026, 10, 29, 4, tzinfo=timezone.utc),
+        person_id="XU",
+        department_id=department_id,
+        progress="进展",
+        difficulties="困难",
+        reflection="反思",
+    )
+
+
+def make_snapshot(logs=None):
     org = make_org()
-    log = WorkLog(log_id="L1", submitted_at=datetime(2026, 10, 29, 4, tzinfo=timezone.utc),
-                  person_id="XU", progress="进展", difficulties="困难", reflection="反思")
+    logs = logs if logs is not None else [make_log("L1", "D1")]
     return SnapshotBuilder().build(
         workflow_run_id="R1", target_date=date(2026, 10, 29),
-        organization=org, logs=[log], now=datetime.now(timezone.utc))
+        organization=org, logs=logs, now=datetime.now(timezone.utc))
 
 
 class SnapshotUnitTests(unittest.TestCase):
-    def test_one_log_two_evaluators_one_ai(self):
-        snap = make_snapshot()
+    def test_one_log_per_department_one_unit_each(self):
+        snap = make_snapshot([make_log("L1", "D1"), make_log("L2", "D2")])
         self.assertEqual(len(snap.evaluation_units), 2)
-        self.assertEqual(len(snap.ai_evaluations), 1)
-        self.assertEqual(len(units_for_log(snap, "L1")), 2)
+        self.assertEqual(len(snap.ai_evaluations), 2)
+        self.assertEqual(len(units_for_log(snap, "L1")), 1)
+        self.assertEqual(
+            [unit.evaluator_id for unit in units_for_log(snap, "L1")], ["M1"]
+        )
+        self.assertEqual(
+            [unit.evaluator_id for unit in units_for_log(snap, "L2")], ["M2"]
+        )
 
-    def test_same_evaluator_across_departments_shares_one_unit(self):
+    def test_log_without_department_falls_back_to_home(self):
+        snap = make_snapshot([make_log("L1")])
+        self.assertEqual(list(snap.evaluation_units), ["L1:M1"])
+        self.assertEqual(snap.evaluation_units["L1:M1"].department_ids, ["D1"])
+
+    def test_same_evaluator_across_departments_keeps_one_unit_per_log(self):
         org = make_org()
         xu = org.persons[0]
         xu.memberships[1].leader_id = "M1"
@@ -53,13 +75,14 @@ class SnapshotUnitTests(unittest.TestCase):
                        leader_id=None, primary=True),
             Membership(department_id="D2", role="部长", leader_id=None),
         ]
-        log = WorkLog(log_id="L2", submitted_at=datetime(2026, 10, 29, 4, tzinfo=timezone.utc),
-                      person_id="XU", progress="p", difficulties="d", reflection="r")
         snap = SnapshotBuilder().build(
             workflow_run_id="R2", target_date=date(2026, 10, 29),
-            organization=org, logs=[log], now=datetime.now(timezone.utc))
-        self.assertEqual(list(snap.evaluation_units), ["L2:M1"])
-        self.assertEqual(snap.evaluation_units["L2:M1"].department_ids, ["D1", "D2"])
+            organization=org,
+            logs=[make_log("L2", "D1"), make_log("L3", "D2")],
+            now=datetime.now(timezone.utc))
+        self.assertEqual(sorted(snap.evaluation_units), ["L2:M1", "L3:M1"])
+        self.assertEqual(snap.evaluation_units["L2:M1"].department_ids, ["D1"])
+        self.assertEqual(snap.evaluation_units["L3:M1"].department_ids, ["D2"])
 
 
 class FinalEvaluationTests(unittest.TestCase):
@@ -74,11 +97,27 @@ class FinalEvaluationTests(unittest.TestCase):
         self.assertEqual(text.count("AI肯定"), 1)
         self.assertEqual(text.count("（AI未确认）"), 1)
 
-    def test_one_human_one_ai(self):
+    def test_single_human_unit_has_no_ai_mark(self):
+        snap = make_snapshot()
+        human = snap.evaluation_units[unit_key("L1", "M1")]
+        human.source = "HUMAN"
+        human.status = UnitStatus.CONFIRMED
+        human.positive_final = "人工肯定"
+        human.improvement_final = "人工改进"
+        text = render_final_evaluation(snap, "L1")
+        self.assertIn("人工肯定", text)
+        self.assertNotIn("（AI未确认）", text)
+
+    def test_legacy_two_units_still_merge(self):
         snap = make_snapshot()
         ai = snap.ai_evaluations["L1"]
         ai.positive_ai = "AI肯定"
         ai.improvement_ai = "AI改进"
+        # 旧快照里一条日志可能带两个评价单元，合并逻辑必须继续可用。
+        extra = LogEvaluationState(
+            log_id="L1", person_id="XU", evaluator_id="M2", department_ids=["D2"]
+        )
+        snap.evaluation_units[unit_key("L1", "M2")] = extra
         human = snap.evaluation_units[unit_key("L1", "M1")]
         human.source = "HUMAN"
         human.status = UnitStatus.CONFIRMED
@@ -88,21 +127,6 @@ class FinalEvaluationTests(unittest.TestCase):
         self.assertIn("人工肯定", text)
         self.assertIn("AI肯定", text)
         self.assertEqual(text.count("（AI未确认）"), 1)
-
-    def test_all_human_has_no_ai(self):
-        snap = make_snapshot()
-        ai = snap.ai_evaluations["L1"]
-        ai.positive_ai = "AI肯定"
-        ai.improvement_ai = "AI改进"
-        for index, unit in enumerate(snap.evaluation_units.values()):
-            unit.source = "HUMAN"
-            unit.status = UnitStatus.CONFIRMED
-            unit.positive_final = f"人工肯定{index}"
-            unit.improvement_final = f"人工改进{index}"
-        text = render_final_evaluation(snap, "L1")
-        self.assertNotIn("AI未确认", text)
-        self.assertNotIn("AI肯定", text)
-        self.assertEqual(text.count("人工肯定"), 2)
 
     def test_ai_failure(self):
         snap = make_snapshot()
