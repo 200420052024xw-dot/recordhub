@@ -7,6 +7,7 @@ from pathlib import Path
 
 from recordhub.external.errors import ProviderApiError, TransportError
 from recordhub.external.wecom.delivery import WeComNotificationSender
+from recordhub.internal.kernel import SHANGHAI
 from recordhub.internal.notification import DeliveryContext, DeliveryMode, NotificationRequest
 
 
@@ -24,13 +25,15 @@ class FakeWeCom:
         return self.response
 
 
-def request(key="2026-12-05:REVIEW:M1", *, created=None, send_date=None) -> NotificationRequest:
-    now = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+def request(key="test:REVIEW:M1", *, created=None, send_date=None) -> NotificationRequest:
+    # 时间跟随真实时钟：台账压制逻辑拿真实 now() 比对，钉死日期会随时间推移变成时间炸弹。
+    now = datetime.now(UTC)
+    today = now.astimezone(SHANGHAI).date()
     return NotificationRequest(
         key=key,
-        target_date=date(2026, 12, 4),
+        target_date=today - timedelta(days=1),
         created_at=created or now,
-        send_date=send_date or date(2026, 12, 5),
+        send_date=send_date or today,
         receive_account="corp-b",
         receive_id="wangbu",
         message="请评价昨日日志",
@@ -71,7 +74,7 @@ class WeComDeliveryTests(unittest.TestCase):
 
     def test_send_date_in_the_past_is_suppressed(self):
         context = DeliveryContext(mode=DeliveryMode.AUTOMATIC)
-        stale = request(send_date=date(2026, 12, 1))
+        stale = request(send_date=datetime.now(UTC).astimezone(SHANGHAI).date() - timedelta(days=4))
         result = self.sender.send(stale, context)
         self.assertEqual("suppressed", result.status)
         self.assertEqual([], self.wecom.calls)
@@ -96,6 +99,9 @@ class WeComDeliveryTests(unittest.TestCase):
         result = self.sender.send(request(), DeliveryContext(mode=DeliveryMode.AUTOMATIC))
         self.assertEqual("failed", result.status)
         self.assertEqual("unknown_delivery_result", result.reason)
+        retry = self.sender.send(request(), DeliveryContext(mode=DeliveryMode.AUTOMATIC))
+        self.assertEqual("unknown_delivery_result", retry.reason)
+        self.assertEqual(1, len(self.wecom.calls))
 
     def test_stale_attempting_requires_confirmation_to_retry(self):
         self.wecom.error = TransportError("connection refused")

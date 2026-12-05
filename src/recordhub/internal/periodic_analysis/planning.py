@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from recordhub.internal.kernel import SHANGHAI, AppointmentPlan
 from recordhub.internal.periodic_analysis.periods import due
@@ -46,4 +46,16 @@ def plan_periodic_day(
                 lane="ai",
             )
         )
+        notify_at = str(schedule.options.get("notify_at", ""))
+        if notify_at and kind in {"stage", "monthly"}:
+            cutoff_day = scheduled_day + timedelta(days=int(schedule.options.get("confirmation_days", 1)))
+            cutoff = _moment(cutoff_day, str(schedule.options.get("confirmation_time", policy.confirmation_time)))
+            notify_due = _moment(scheduled_day, notify_at)
+            expires = min(cutoff, _moment(scheduled_day + timedelta(days=1), "00:00"))
+            if notify_due < expires:
+                plans.append(AppointmentPlan(
+                    key=f"periodic.review:{kind}:{scheduled_day}", action="periodic.review",
+                    payload={"kind": kind, "scheduled_date": scheduled_day.isoformat()},
+                    due_at=notify_due, expires_at=expires,
+                ))
     return plans

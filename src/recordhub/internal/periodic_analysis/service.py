@@ -527,6 +527,8 @@ class PeriodicAnalysisService:
         results: list[DeliveryResult] = []
         for run in runs:
             if message_type in {"all", "review"} and run.kind != "weekly":
+                if not run.departments and run.status != "COMPLETED":
+                    results.append(DeliveryResult(key=run.run_id, status="not_ready", reason="analysis_not_published"))
                 for draft in run.departments.values():
                     minister = people.get(draft.minister_id)
                     if not draft.analysis_published:

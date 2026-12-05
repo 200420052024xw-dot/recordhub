@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from recordhub.external.errors import ProviderApiError, TransportError
 from recordhub.external.http.transport import HttpTransport
+from recordhub.external.wecom.bot import WeComBotClient
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +39,14 @@ class WeComClient:
         transport: HttpTransport,
         *,
         base_url: str = DEFAULT_BASE_URL,
+        bots: WeComBotClient | None = None,
     ) -> None:
         self._accounts = dict(accounts)
         self._transport = transport
         self._base_url = base_url.rstrip("/")
         self._lock = threading.RLock()
         self._tokens: dict[str, tuple[str, float]] = {}
+        self._bots = bots
 
     def send_text(
         self,
@@ -54,6 +57,8 @@ class WeComClient:
         idempotency_key: str | None = None,
     ) -> dict:
         """发文本消息；touser 可用 | 分隔多人。返回企微响应 dict。"""
+        if self._bots is not None and account in self._bots.sessions:
+            return self._bots.send_text(to_user, content, account=account, idempotency_key=idempotency_key)
         payload: dict = {
             "touser": to_user,
             "msgtype": "text",
@@ -76,7 +81,13 @@ class WeComClient:
                 code=errcode,
                 details=response,
             )
+        if response.get("invaliduser") or response.get("unlicenseduser"):
+            raise ProviderApiError("wecom", "企微拒绝部分或全部收件人，请核对成员账号及应用可见范围", details=response)
         return response
+
+    def close(self) -> None:
+        if self._bots is not None:
+            self._bots.close()
 
     # ------------------------------------------------------------------ 内部
 

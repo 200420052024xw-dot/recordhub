@@ -68,6 +68,14 @@ class TokenTests(unittest.TestCase):
 
 
 class SendTests(unittest.TestCase):
+    def test_invalid_recipient_is_not_counted_as_delivered(self):
+        transport = FakeTransport([
+            token_response(), HttpResponse(200, {"errcode": 0, "invaliduser": "unknown"}, {}),
+        ])
+        client = WeComClient({"default": account()}, transport)
+        with self.assertRaises(ProviderApiError):
+            client.send_text("unknown", "测试")
+
     def test_send_payload_targets_agent_and_userid(self):
         transport = FakeTransport([token_response(), send_response()])
         client = WeComClient({"default": account()}, transport)

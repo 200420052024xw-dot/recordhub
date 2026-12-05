@@ -204,7 +204,7 @@ recordhub database init              # 建表，可重复执行
 ## 当前实现边界
 
 - `GET /api/v1/health/ready` 只返回静态 `ready`。`recordhub config check` 会检查必需变量，但不会调用完整的 `AppSettings.validate()`；完整校验在构造应用时执行。
-- 企业微信通知：配置任一主体（`RECORDHUB_WECOM_*_CORPID/_SECRET/_AGENTID` 三件套齐全）即启用真实投递；全部留空时保持暂停（`PausedNotifications` 只记录不发送）。收件人按 `org_person.wecom_account` 选主体、按 `wecom_userid` 私聊，150 人的 `wecom_userid` 需要先绑定。管理员告警需另配 `RECORDHUB_WECOM_ADMIN_USERID`。
+- 企业微信通知在 `.env` 的 `DEFAULT` 和 `CORP_B` 配置块分别填写智能机器人 API 长连接模式的 `BOT_ID` 和 `BOT_SECRET`。人员通过 `org_person.wecom_account` 选择 `default` 或 `corp-b`，通过 `wecom_userid` 指定所在企业的成员账号。日志、阶段和月度待审提醒按 `config/schedules.toml` 的 `notify_at` 调度，云文档汇报保持暂停。管理员告警单独配置 `RECORDHUB_WECOM_ADMIN_USERID`。
 - `RECORDHUB_STALE_INCOMPLETE_ALERT_DAYS` 和 `RECORDHUB_STALE_INCOMPLETE_PURGE_DAYS` 已有设置及状态存储方法，但尚未接入调度动作；当前不会自动告警或清理超期未完成状态。
 
 ## 测试

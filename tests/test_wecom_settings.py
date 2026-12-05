@@ -28,6 +28,17 @@ WECOM_ENV = {
 
 
 class WecomSettingsTests(unittest.TestCase):
+    def test_two_bot_accounts_enable_notifications_without_application_credentials(self):
+        env = dict(ENV, RECORDHUB_WECOM_DEFAULT_BOT_ID="first",
+                   RECORDHUB_WECOM_DEFAULT_BOT_SECRET="secret-first",
+                   RECORDHUB_WECOM_CORP_B_BOT_ID="second",
+                   RECORDHUB_WECOM_CORP_B_BOT_SECRET="secret-second")
+        with mock.patch.dict(os.environ, env, clear=True):
+            wecom = AppSettings.from_env().wecom
+        self.assertTrue(wecom.configured)
+        self.assertEqual({}, wecom.accounts)
+        self.assertEqual({"default", "corp-b"}, set(wecom.bot_accounts))
+
     def test_no_wecom_env_means_disabled(self):
         with mock.patch.dict(os.environ, ENV, clear=True):
             settings = AppSettings.from_env()

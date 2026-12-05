@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from recordhub.external.errors import ProviderApiError, TransportError
@@ -90,14 +90,10 @@ class WeComNotificationSender(NotificationSender):
                     status="suppressed",
                     reason="historical_notification",
                 )
-            if previous and previous.get("status") == "attempting":
-                elapsed = now - datetime.fromisoformat(previous["updated_at"])
-                if elapsed >= timedelta(hours=1) and not context.confirm_unsent:
-                    return DeliveryResult(
-                        key=request.key,
-                        status="failed",
-                        reason="unknown_delivery_result",
-                    )
+            if previous and previous.get("status") == "attempting" and not (manual and context.confirm_unsent):
+                return DeliveryResult(
+                    key=request.key, status="failed", reason="unknown_delivery_result",
+                )
             document["messages"][request.key] = {
                 "status": "attempting",
                 "target_date": request.target_date.isoformat(),
