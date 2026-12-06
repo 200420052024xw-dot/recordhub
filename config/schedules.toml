@@ -26,8 +26,6 @@ finalize_at = "22:35"
 
 # 提交统计定版快照：次日 00:10 锁定前一天最终提交情况（供晨报与审计）。
 stats_final_at = "00:10"
-# 部长晨报：昨日提交情况 + 待审批数量 + 入口链接。
-morning_report_at = "08:30"
 # 未交日志成员提醒：22:00 常规一轮、23:00 临截止一轮。
 remind_unsubmitted_at = "22:00"
 remind_unsubmitted_final_at = "23:00"

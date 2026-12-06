@@ -186,9 +186,9 @@ class RemindUnsubmittedTests(unittest.TestCase):
         sent = [request for request in notifications.requests if request.receive_id == "x1user"]
         self.assertEqual(1, len(sent))  # 一人一条消息
         message = sent[0].message
-        self.assertIn("缺交部门：D2部门", message)
-        self.assertNotIn("缺交部门：D1部门", message)
-        self.assertLess(message.index("缺交部门"), message.index("今晚 23:59 截止"))
+        self.assertIn("未交部门：D2部门", message)
+        self.assertNotIn("未交部门：D1部门", message)
+        self.assertLess(message.index("未交部门"), message.index("今晚 23:59 截止"))
         self.assertEqual(2, result["missing"])  # X1 缺 D2、S1 缺 D1（按人计）
 
     def test_single_department_submitter_not_reminded(self):
@@ -216,27 +216,6 @@ class RemindUnsubmittedTests(unittest.TestCase):
         notified = {request.receive_id for request in notifications.requests}
         self.assertNotIn("m1user", notified)
         self.assertEqual(2, result["missing"])  # X1 缺 D1+D2，S1 缺 D1
-
-
-class MorningReportTests(unittest.TestCase):
-    def test_report_goes_to_each_minister_with_missing_names_and_links(self):
-        inbox = MagicMock()
-        inbox.pending.return_value = {"S1:D1": submission("S1", "D1", "学生甲")}
-        inbox.logs_for_date.return_value = ([], {})
-        notifications = FakeNotifications()
-        service = build_service(notifications=notifications, inbox=inbox,
-                                snapshots=FakeSnapshots(snapshot_with_units([])))
-        service.morning_report(REVIEW_DAY)
-        by_user = {r.receive_id: r.message for r in notifications.requests}
-        # 应交口径与提醒一致：只算基层/骨干（D1: B1/S1/S2），部长自己不算应交。
-        self.assertIn("应交 3 人", by_user["m1user"])
-        self.assertIn("实交 1 人", by_user["m1user"])
-        self.assertIn("未交：张骨干、学生乙", by_user["m1user"])
-        self.assertNotIn("王部长", by_user["m1user"])
-        # D2: S3（基层）应交，部长 M2 不算。
-        self.assertIn("应交 1 人", by_user["m2user"])
-        self.assertIn("未交：学生丙", by_user["m2user"])
-        self.assertIn("审批入口：https://w.jxselab.com/recordhub", by_user["m1user"])
 
 
 class MinisterRemindTests(unittest.TestCase):

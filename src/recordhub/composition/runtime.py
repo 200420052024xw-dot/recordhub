@@ -107,10 +107,6 @@ class Application:
                 date.fromisoformat(str(payload["target_date"])),
                 kind=str(payload.get("kind", "t2200")),
             )
-        elif action == "worklog.minister_report":
-            if self.reminders is None:
-                return
-            self.reminders.morning_report(date.fromisoformat(str(payload["target_date"])))
         elif action == "worklog.minister_remind":
             if self.reminders is None:
                 return
@@ -184,7 +180,6 @@ def _worklog_policy(schedules: ScheduleConfig, settings: AppSettings) -> WorkLog
         finalize_chain_at=str(daily.options.get("finalize_at", "")),
         notify_at=str(daily.options.get("notify_at", "")) if wecom_ready else "",
         report_notify_at="",
-        morning_report_at=str(daily.options.get("morning_report_at", "")) if wecom_ready else "",
         remind_unsubmitted_at=str(daily.options.get("remind_unsubmitted_at", "")) if wecom_ready else "",
         remind_unsubmitted_final_at=str(daily.options.get("remind_unsubmitted_final_at", "")) if wecom_ready else "",
         minister_remind_at=str(daily.options.get("minister_remind_at", "")) if wecom_ready else "",
@@ -277,6 +272,7 @@ def build_application(
         statistics=stats_store, submissions=None, notifications=notifications,
         policy=_worklog_policy(schedules, settings),
         sync_frozen_drafts=evaluation_store.sync_drafts,
+        web_base_url=settings.web_base_url,
     )
     queries = WorkLogQueryService(
         clock=clock, organization=organization, logs=submission_store,
@@ -293,6 +289,7 @@ def build_application(
         preparer=MaterialPreparer(snapshots), runner=SkillRunner(generator, prompt_provider, clock),
         prompts=prompt_provider, generator=generator, results=analysis_store,
         documents=None, notifications=notifications, policy=_periodic_policy(schedules, settings),
+        web_base_url=settings.web_base_url,
     )
 
     reminders = None

@@ -78,6 +78,7 @@ class WorkLogReviewService:
         notifications: NotificationSender,
         policy: WorkLogPolicy,
         sync_frozen_drafts: Callable[[DailySnapshot], None] | None = None,
+        web_base_url: str = "",
     ) -> None:
         self.clock = clock
         self.organization = organization
@@ -94,6 +95,7 @@ class WorkLogReviewService:
         self.notifications = notifications
         self.policy = policy
         self.sync_frozen_drafts = sync_frozen_drafts
+        self.web_base_url = web_base_url.rstrip("/")
 
     def start(self, target_date: date) -> WorkLogRun:
         run = self.state.get_or_create_run(target_date)
@@ -639,23 +641,15 @@ class WorkLogReviewService:
                         reason="evaluations_not_ready",
                     )
                 )
-        if message_type in {"all", "report"}:
-            objects = {
-                key: item
-                for key, item in snapshot.cloud_objects.items()
-                if item.content_written
-                and (":DEPARTMENT:" in key or key == f"{target_date}:TEAM")
-            }
-            if objects:
-                results.extend(self._notify_documents(snapshot, objects, context))
-            else:
-                results.append(
-                    DeliveryResult(
-                        key="report",
-                        status="not_ready",
-                        reason="documents_not_ready",
-                    )
+        if message_type == "report":
+            # 日报发布通知暂时停用（2026-12-06 决定）：部门/团队文档不再推送企微。
+            results.append(
+                DeliveryResult(
+                    key="report",
+                    status="not_ready",
+                    reason="report_notification_disabled",
                 )
+            )
         return {
             "workflow": "worklog",
             "target_date": target_date.isoformat(),
@@ -668,7 +662,6 @@ class WorkLogReviewService:
         context: DeliveryContext,
     ) -> list[DeliveryResult]:
         people = snapshot.organization.person_map()
-        departments = snapshot.organization.department_map()
         scopes = evaluator_scopes(snapshot)
         groups: dict[tuple[str, str], list] = defaultdict(list)
         for unit in snapshot.evaluation_units.values():
@@ -689,15 +682,11 @@ class WorkLogReviewService:
             for table_name, units in sorted(evaluator_groups.items()):
                 channel = "minister" if table_name == "human_evaluations" else "backbone"
                 key = f"{snapshot.target_date}:REVIEW:{evaluator_id}:{channel}"
-                entries = sorted(
-                    f"{departments[unit.department_ids[0]].name}·{people[unit.person_id].name}"
-                    if unit.department_ids and unit.department_ids[0] in departments
-                    else people[unit.person_id].name
-                    for unit in units
-                )
-                missing = scopes.get(evaluator_id, ([], []))[1]
+                entries = sorted(people[unit.person_id].name for unit in units)
+                expected, missing = scopes.get(evaluator_id, ([], []))
+                missing_names = [name.split("·")[-1] for name in missing]
                 missing_note = (
-                    f"\n未提交日志：{'、'.join(missing)}（请督促填写）" if missing else ""
+                    f"\n未提交日志：{'、'.join(missing_names)}（请督促填写）" if missing_names else ""
                 )
                 scope = "骨干" if table_name == "human_evaluations" else "成员"
                 message = (
@@ -706,6 +695,14 @@ class WorkLogReviewService:
                     f"（共 {len(units)} 条）：\n{'、'.join(entries)}"
                     f"{missing_note}"
                 )
+                if channel == "minister" and expected:
+                    # 部长版并入晨报统计（独立晨报已撤销，2026-12-06）。
+                    message += (
+                        f"\n\n应交 {len(expected)} 人，实交 {len(expected) - len(missing_names)} 人"
+                        + (f"；未交：{'、'.join(missing_names)}" if missing_names else "")
+                    )
+                if self.web_base_url:
+                    message += f"\n审批入口：{self.web_base_url}"
                 results.append(
                     self._send(
                         snapshot,

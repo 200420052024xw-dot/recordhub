@@ -16,8 +16,6 @@ class WorkLogPolicy(StrictModel):
     finalize_chain_at: str = ""
     notify_at: str = "08:00"
     report_notify_at: str = "22:00"
-    # 部长晨报（昨日提交情况 + 待审批 + 入口链接）；空串关闭。
-    morning_report_at: str = ""
     # 未交日志成员提醒：常规与临截止两轮；空串关闭。
     remind_unsubmitted_at: str = ""
     remind_unsubmitted_final_at: str = ""

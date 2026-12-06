@@ -224,18 +224,6 @@ class WorkLogReviewServiceTests(unittest.TestCase):
 
 
 class NotificationAddressTests(unittest.TestCase):
-    def test_report_notification_is_addressed_to_the_wecom_account(self):
-        notifications = RecordingNotifications()
-        with tempfile.TemporaryDirectory() as root:
-            service = build_service(root, organization(), notifications)
-            service.start(TARGET)
-            result = service.send_notifications(TARGET, "report")
-        self.assertEqual(["sent", "sent"], [item["status"] for item in result["messages"]])
-        self.assertEqual(
-            {("corp-b", "wm")},
-            {(item.receive_account, item.receive_id) for item in notifications.requests},
-        )
-
     def test_review_notification_is_addressed_to_the_wecom_userid(self):
         notifications = RecordingNotifications()
         with tempfile.TemporaryDirectory() as root:
@@ -248,25 +236,6 @@ class NotificationAddressTests(unittest.TestCase):
             ("default", "wb"),
             (notifications.requests[0].receive_account, notifications.requests[0].receive_id),
         )
-
-    def test_recipient_without_wecom_userid_is_reported_and_not_sent(self):
-        notifications = RecordingNotifications()
-        with tempfile.TemporaryDirectory() as root:
-            service = build_service(
-                root, organization(minister_wecom_userid=None), notifications
-            )
-            service.start(TARGET)
-            result = service.send_notifications(TARGET, "report")
-            snapshot = service.state.load_snapshot(TARGET)
-        self.assertEqual([], notifications.requests)
-        self.assertEqual({"failed"}, {item["status"] for item in result["messages"]})
-        self.assertEqual(
-            {"missing_wecom_userid"}, {item["reason"] for item in result["messages"]}
-        )
-        self.assertTrue(
-            any(key.endswith(":missing-wecom-userid") for key in snapshot.issues)
-        )
-
 
 class FakeQueryLogs:
     """按提交日过滤的日志仓库假件。"""

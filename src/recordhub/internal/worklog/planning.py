@@ -27,16 +27,6 @@ def plan_worklog_day(scheduled_day: date, policy: WorkLogPolicy) -> list[Appoint
                 expires_at=end,
             )
         )
-    if policy.morning_report_at:
-        plans.append(
-            AppointmentPlan(
-                key=f"worklog.morning_report:{target}",
-                action="worklog.minister_report",
-                payload=payload,
-                due_at=_moment(scheduled_day, policy.morning_report_at),
-                expires_at=end,
-            )
-        )
     if policy.remind_unsubmitted_at:
         plans.append(
             AppointmentPlan(

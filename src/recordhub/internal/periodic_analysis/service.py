@@ -12,6 +12,10 @@ from recordhub.internal.notification import (
     NotificationSender,
 )
 from recordhub.internal.organization import Organization, OrganizationDirectory
+
+
+def _date_cn(value: date) -> str:
+    return f"{value.month}月{value.day}日"
 from recordhub.internal.periodic_analysis.materials import MaterialPreparer
 from recordhub.internal.periodic_analysis.models import (
     CycleRun,
@@ -63,6 +67,7 @@ class PeriodicAnalysisService:
         documents: AnalysisDocumentPublisher | None,
         notifications: NotificationSender,
         policy: PeriodicAnalysisPolicy,
+        web_base_url: str = "",
     ) -> None:
         self.clock = clock
         self.organization = organization
@@ -75,6 +80,7 @@ class PeriodicAnalysisService:
         self.documents = documents
         self.notifications = notifications
         self.policy = policy
+        self.web_base_url = web_base_url.rstrip("/")
 
     def start(self, kind: str, scheduled_date: date) -> CycleRun:
         schedule = self._schedule(kind)
@@ -553,8 +559,9 @@ class PeriodicAnalysisService:
                                 run,
                                 f"minister:{draft.department_id}",
                                 minister,
-                                f"【{run.start_date} 至 {run.end_date} 周期分析待确认】\n"
-                                "请核对本部门分析并在网页确认。",
+                                f"【{_date_cn(run.start_date)} 至 {_date_cn(run.end_date)} 周期分析待确认】\n"
+                                "请核对本部门分析并在网页确认。"
+                                + (f"\n确认入口：{self.web_base_url}" if self.web_base_url else ""),
                                 "review",
                                 context,
                             )

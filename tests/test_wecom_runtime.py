@@ -42,7 +42,7 @@ class BuildNotificationsTests(unittest.TestCase):
         self.assertIn("worklog.finalize_day", actions)
         self.assertIn("worklog.statistics", actions)
         self.assertIn("worklog.remind_unsubmitted", actions)
-        self.assertIn("worklog.minister_report", actions)
+        self.assertNotIn("worklog.minister_report", actions)
         self.assertIn("worklog.minister_remind", actions)
         # 合并/关闭/反馈/督办都并入定稿链，不再单独排程
         self.assertNotIn("worklog.merge_reviews", actions)

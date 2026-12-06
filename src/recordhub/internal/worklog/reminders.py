@@ -1,4 +1,4 @@
-"""提交提醒与督办通知：未交成员提醒、部长晨报/审批提醒、学生反馈、评价督办。
+"""提交提醒与督办通知：未交成员提醒、审批提醒、学生反馈、评价督办。
 
 所有通知走企微应用消息（微信插件同步到个人微信）。消息纯文本 + 链接，
 链接指向网页端（姓名+手机后四位登录，不依赖 OAuth）。
@@ -137,11 +137,14 @@ class WorklogReminderService:
                 )
             else:
                 message = f"【日志提醒】您 {date_cn(target_date)} 的工作日志还未提交，请尽快填写。"
-            names = [
-                departments[department_id].name if department_id in departments else department_id
-                for department_id in absent
-            ]
-            message += f"\n缺交部门：{'、'.join(names)}"
+            expected = set(submittable_departments(person, organization))
+            if len(expected) > 1:
+                # 跨部门的人才有「哪个部门没交」的概念；单部门只提醒一次就够。
+                names = [
+                    departments[department_id].name if department_id in departments else department_id
+                    for department_id in absent
+                ]
+                message += f"\n未交部门：{'、'.join(names)}"
             if self.web_base_url:
                 message += f"\n填写入口：{self.web_base_url}"
             message += "\n今晚 23:59 截止。"
@@ -157,48 +160,6 @@ class WorklogReminderService:
             "target_date": target_date.isoformat(),
             "kind": kind,
             "missing": len(missing),
-            "messages": [item.model_dump(mode="json") for item in results],
-        }
-
-    # ------------------------------------------------------------- 部长晨报
-
-    def morning_report(self, review_date: date) -> dict[str, object]:
-        """08:30：给每位部长发昨日提交情况与今日待审批量。"""
-        organization = self.organization.get()
-        departments = organization.department_map()
-        people = organization.person_map()
-        submitted_by_dept = self._submitted_by_department(review_date, organization)
-        pending_by_evaluator = self._pending_counts(review_date)
-        context = DeliveryContext(mode=DeliveryMode.AUTOMATIC, target_date=review_date)
-        results = []
-        for department in organization.departments:
-            if not department.minister_id:
-                continue
-            minister = people.get(department.minister_id)
-            if minister is None:
-                continue
-            expected_ids, submitted_ids, _names = submitted_by_dept.get(
-                department.department_id, ([], [], [])
-            )
-            missing_names = self._missing_names(organization, expected_ids, submitted_ids)
-            pending = pending_by_evaluator.get(minister.person_id, 0)
-            lines = [
-                f"【{department.name}日报 {date_cn(review_date)}】",
-                f"昨日提交：应交 {len(expected_ids)} 人，实交 {len(submitted_ids)} 人。",
-                f"未交：{'、'.join(missing_names) if missing_names else '无'}。",
-                f"今日待审批：{pending} 条（22:30 截止）。",
-            ]
-            if self.web_base_url:
-                lines.append(f"审批入口：{self.web_base_url}")
-            results.append(
-                self._send(f"{review_date}:MORNING:{department.department_id}",
-                           minister.notify_target(), "\n".join(lines), "reminder",
-                           review_date, context)
-            )
-        return {
-            "workflow": "worklog",
-            "action": "minister_report",
-            "review_date": review_date.isoformat(),
             "messages": [item.model_dump(mode="json") for item in results],
         }
 
@@ -296,7 +257,7 @@ class WorklogReminderService:
         people = organization.person_map()
         departments = organization.department_map()
         # (部长, 骨干) -> 未评学生名列表；总督查 -> (部长 -> 未审学生名列表)
-        backbone_missing: dict[tuple[str, str], list[str]] = defaultdict(list)
+        by_minister: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
         minister_missing: dict[str, list[str]] = defaultdict(list)
         for unit in snapshot.evaluation_units.values():
             if unit.status == UnitStatus.FAILED or not unit.manual_skipped:
@@ -312,21 +273,24 @@ class WorklogReminderService:
                 department_id = (unit.department_ids or [""])[0]
                 department = departments.get(department_id)
                 if department and department.minister_id:
-                    key = (department.minister_id, evaluator.person_id)
-                    backbone_missing[key].append(student.name)
+                    by_minister[department.minister_id][evaluator.name].append(student.name)
         context = DeliveryContext(mode=DeliveryMode.AUTOMATIC, target_date=review_date)
         results = []
-        for (minister_id, backbone_id), students in sorted(backbone_missing.items()):
+        for minister_id, backlog in sorted(by_minister.items()):
             minister = people.get(minister_id)
-            backbone = people.get(backbone_id)
-            if minister is None or backbone is None:
+            if minister is None:
                 continue
+            lines = [
+                f"- 骨干 {backbone} 未评：{'、'.join(students)}"
+                for backbone, students in sorted(backlog.items())
+            ]
             message = (
-                f"【评价督办】{date_cn(review_date)} 的日志评价已截止，"
-                f"骨干 {backbone.name} 尚未评价贵部门学生：{'、'.join(students)}。请关注。"
+                f"【评价督办】{date_cn(review_date)} 的日志评价已截止，贵部门还有漏评：\n"
+                + "\n".join(lines)
+                + "\n请督促相关骨干尽快补评。"
             )
             results.append(
-                self._send(f"{review_date}:ACCOUNT:{minister_id}:{backbone_id}",
+                self._send(f"{review_date}:ACCOUNT:{minister_id}",
                            minister.notify_target(), message, "alert", review_date, context)
             )
         if self.supervisor_userid and minister_missing:
@@ -334,10 +298,10 @@ class WorklogReminderService:
             for evaluator_id, students in sorted(minister_missing.items()):
                 evaluator = people.get(evaluator_id)
                 if evaluator is not None:
-                    entries.append(f"{evaluator.name}：{'、'.join(students)}")
+                    entries.append(f"- {evaluator.name}：{'、'.join(students)}")
             message = (
-                f"【评价督办】{date_cn(review_date)} 的日志评价已截止，"
-                f"以下部长未完成审核：\n" + "\n".join(entries)
+                f"【评价督办】{date_cn(review_date)} 的日志评价已截止，以下部长未完成审核：\n"
+                + "\n".join(entries)
             )
             results.append(
                 self._send(f"{review_date}:ACCOUNT:SUPERVISOR",
