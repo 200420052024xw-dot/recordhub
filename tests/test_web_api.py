@@ -25,8 +25,6 @@ PERSON = Person(
 class FakeSettings:
     admin_token = "admin"
     workbuddy_token = "workbuddy"
-    query_token = "query"
-    review_token = "review"
     confirmation_webhook_token = "webhook"
     web_session_secret = SECRET
 

@@ -11,22 +11,39 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from recordhub.external.api.cursor import CursorError, decode_cursor, encode_cursor
 from recordhub.external.api.dto import (
-    IdentityRequest,
+    BotSubmitReviewRequest,
+    LogsQueryRequest,
     NotificationSendRequest,
-    PendingReviewRequest,
     PersonCreateRequest,
     PersonUpdateRequest,
-    QueryRequest,
-    SubmitReviewRequest,
+    ReviewsPendingRequest,
     SubmitWorkLogRequest,
+    VerifyRequest,
 )
 from recordhub.external.web.routes import create_web_router, mount_web_assets
 from recordhub.internal.kernel import DomainError
 from recordhub.internal.notification import DeliveryContext, DeliveryMode
+from recordhub.internal.organization import Person
+from recordhub.internal.organization.access import widest_scope
+from recordhub.internal.web.signin import identify
 from recordhub.internal.worklog.query import QueryWorkLogs
 from recordhub.internal.worklog.review import PendingReviews, SubmitReview
+from recordhub.internal.worklog.submission import (
+    SUPPORTED_ROLES,
+    SubmitWorkLog,
+    submittable_departments,
+)
+
+# 业务码 → HTTP 状态码。未列出的非 OK 码一律 400。
+BUSINESS_STATUS = {
+    "NO_PERSON": 404,
+    "PERSON_ID_UNKNOWN": 404,
+    "ITEM_NOT_FOUND": 404,
+    "TARGET_NOT_FOUND": 404,
+    "IDENTITY_CONFLICT": 400,
+    "OUT_OF_SCOPE": 403,
+}
 
 
 def _error(
@@ -132,11 +149,14 @@ def create_app(application: Any) -> FastAPI:
     def require_workbuddy(authorization: Annotated[str | None, Header()] = None) -> None:
         _require_token(settings.workbuddy_token, authorization)
 
-    def require_query(authorization: Annotated[str | None, Header()] = None) -> None:
-        _require_token(settings.query_token, authorization)
-
-    def require_review(authorization: Annotated[str | None, Header()] = None) -> None:
-        _require_token(settings.review_token, authorization)
+    def identify_person(name: str, code: str) -> Person:
+        """按姓名 + 手机号后四位认定一个人；认不准就说认不准。"""
+        status, person = identify(application.organization, name, code)
+        if status == "OK" and person is not None:
+            return person
+        if status == "NO_PERSON":
+            raise HTTPException(status_code=404, detail="NO_PERSON")
+        raise HTTPException(status_code=400, detail="IDENTITY_CONFLICT")
 
     @app.get("/api/v1/health/live")
     def live() -> dict[str, str]:
@@ -312,55 +332,91 @@ def create_app(application: Any) -> FastAPI:
         runs = application.periodic.retry_blocked(kind)
         return {"runs": [run.model_dump(mode="json") for run in runs]}
 
-    @app.post(
-        "/api/v1/workbuddy/work-logs/identity",
-        dependencies=[Depends(require_workbuddy)],
-    )
-    def worklog_identity(request: IdentityRequest) -> dict[str, object]:
-        return _business_result(application.submissions.resolve(request.name))
+    @app.post("/api/v1/workbuddy/verify", dependencies=[Depends(require_workbuddy)])
+    def verify(request: VerifyRequest) -> dict[str, object]:
+        person = identify_person(request.name, request.code)
+        organization = application.organization.get()
+        departments = organization.department_map()
+        submittable = submittable_departments(person, organization)
+        roles = {
+            membership.department_id: membership.role
+            for membership in person.membership_list()
+            if membership.role in SUPPORTED_ROLES
+        }
+        # 待审快照只加载一次：能不能审，从这一份快照里看。
+        pending = application.reviews.pending(
+            PendingReviews(person_id=person.person_id, kind="log", include_closed=True)
+        )
+        return {
+            "person_id": person.person_id,
+            "name": person.name,
+            "can_submit": bool(submittable),
+            "submittable_departments": [
+                {
+                    "department_id": department_id,
+                    "department_name": (
+                        departments[department_id].name
+                        if department_id in departments
+                        else ""
+                    ),
+                    "role": roles.get(department_id, ""),
+                }
+                for department_id in submittable
+            ],
+            "can_review": bool(pending.get("items")),
+            "can_query": True,
+            "query_scope": widest_scope(person),
+            "submit_window": application.submissions.submit_window(),
+            "review_window": application.reviews.window(),
+        }
 
     @app.post(
         "/api/v1/workbuddy/work-logs",
         dependencies=[Depends(require_workbuddy)],
     )
     def worklog_submit(request: SubmitWorkLogRequest) -> dict[str, object]:
-        return _business_result(application.submissions.submit(request))
-
-    @app.post("/api/v1/workbuddy/queries", dependencies=[Depends(require_query)])
-    def query(request: QueryRequest) -> dict[str, object]:
-        offset = _offset(request.cursor, settings.query_token)
-        if request.range is None:
-            raise HTTPException(status_code=400, detail="RANGE_INVALID")
-        result = application.queries.query(
-            QueryWorkLogs(
-                person_id=request.person_id,
-                target=request.target,
-                range=request.range,
-                offset=offset,
+        person = identify_person(request.name, request.code)
+        return _business_result(
+            application.submissions.submit(
+                SubmitWorkLog(
+                    person_id=person.person_id,
+                    department_ids=request.department_ids,
+                    progress=request.progress,
+                    difficulties=request.difficulties,
+                    reflection=request.reflection,
+                    other=request.other,
+                )
             )
         )
-        return _query_result(result, settings.query_token)
 
     @app.post(
         "/api/v1/workbuddy/reviews/pending",
-        dependencies=[Depends(require_review)],
+        dependencies=[Depends(require_workbuddy)],
     )
-    def pending_reviews(request: PendingReviewRequest) -> dict[str, object]:
+    def pending_reviews(request: ReviewsPendingRequest) -> dict[str, object]:
+        person = identify_person(request.name, request.code)
         result = application.reviews.pending(
             PendingReviews(
-                person_id=request.person_id,
-                kind=request.kind,
-                offset=_offset(request.cursor, settings.review_token),
+                person_id=person.person_id,
+                kind="log",
+                include_closed=True,
+                page_size=10_000,
             )
         )
-        return _query_result(result, settings.review_token)
+        payload = _query_result(result)
+        return {
+            "window": payload.get("window", {}),
+            "deadlines": payload.get("deadlines", []),
+            "items": payload.get("items", []),
+        }
 
-    @app.post("/api/v1/workbuddy/reviews", dependencies=[Depends(require_review)])
-    def submit_review(request: SubmitReviewRequest) -> dict[str, object]:
+    @app.post("/api/v1/workbuddy/reviews", dependencies=[Depends(require_workbuddy)])
+    def submit_review(request: BotSubmitReviewRequest) -> dict[str, object]:
+        person = identify_person(request.name, request.code)
         return _business_result(
             application.reviews.submit(
                 SubmitReview(
-                    person_id=request.person_id,
+                    person_id=person.person_id,
                     item_id=request.item_id,
                     decision=request.decision,
                     edited=request.edited,
@@ -368,37 +424,44 @@ def create_app(application: Any) -> FastAPI:
             )
         )
 
+    @app.post("/api/v1/workbuddy/logs", dependencies=[Depends(require_workbuddy)])
+    def logs(request: LogsQueryRequest) -> dict[str, object]:
+        person = identify_person(request.name, request.code)
+        payload = _query_result(
+            application.queries.query(
+                QueryWorkLogs(
+                    person_id=person.person_id,
+                    target=request.target,
+                    range=request.range,
+                    offset=request.offset,
+                )
+            )
+        )
+        return {
+            "range": payload.get("range", {}),
+            "summary": payload.get("summary", {}),
+            "roster": payload.get("roster", []),
+            "items": payload.get("items", []),
+            "next_offset": payload.get("next_offset"),
+        }
+
     return app
 
 
 def _business_result(result) -> dict[str, object]:
     payload = result.model_dump(mode="json") if hasattr(result, "model_dump") else dict(result)
-    if payload.get("code") not in {None, "OK"}:
-        code = str(payload["code"])
-        status = 404 if code in {"NO_PERSON", "PERSON_ID_UNKNOWN", "ITEM_NOT_FOUND"} else 400
-        raise HTTPException(status_code=status, detail=code)
+    _raise_for_code(payload.get("code"))
     return payload
 
 
-def _query_result(result: dict[str, object], secret: str) -> dict[str, object]:
+def _query_result(result: dict[str, object]) -> dict[str, object]:
     payload = dict(result)
-    if payload.get("code") not in {None, "OK"}:
-        code = str(payload["code"])
-        status = 404 if code in {"NO_PERSON", "TARGET_NOT_FOUND"} else 400
-        raise HTTPException(status_code=status, detail=code)
-    next_offset = payload.pop("next_offset", None)
-    payload["next_cursor"] = (
-        encode_cursor(next_offset, secret)
-        if isinstance(next_offset, int) and next_offset
-        else None
-    )
+    _raise_for_code(payload.get("code"))
     return payload
 
 
-def _offset(cursor: str | None, secret: str) -> int:
-    if not cursor:
-        return 0
-    try:
-        return decode_cursor(cursor, secret)
-    except CursorError as exc:
-        raise HTTPException(status_code=400, detail="invalid_cursor") from exc
+def _raise_for_code(code: object) -> None:
+    if code in {None, "OK"}:
+        return
+    text = str(code)
+    raise HTTPException(status_code=BUSINESS_STATUS.get(text, 400), detail=text)

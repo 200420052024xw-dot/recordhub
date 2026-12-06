@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import Field
 
 from recordhub.internal.kernel import StrictModel
 from recordhub.internal.organization import Membership, Person
@@ -71,37 +71,37 @@ class PersonUpdateRequest(StrictModel):
         return self.model_dump(exclude_unset=True)
 
 
-class IdentityRequest(StrictModel):
+class WorkBuddyAuthRequest(StrictModel):
+    """机器人侧的身份：姓名 + 手机号后四位。
+
+    两侧都按「姓名 + 后四位」认定同一个人，认不准就是认不准。
+    """
+
     name: str = Field(min_length=1, max_length=32)
+    code: str = Field(min_length=1, max_length=32)
 
 
-class PreviousEvaluationRequest(StrictModel):
-    person_id: str = Field(min_length=1, max_length=64)
+class VerifyRequest(WorkBuddyAuthRequest):
+    pass
 
 
-class QueryRequest(StrictModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
-
-    person_id: str = Field(min_length=1, max_length=64)
-    mode: Literal["view", "review"]
-    target: QueryTarget | None = None
-    range: DateRange | None = None
-    content: Literal["logs", "stage"] = "logs"
-    cursor: str | None = None
+class ReviewsPendingRequest(WorkBuddyAuthRequest):
+    pass
 
 
-class PendingReviewRequest(StrictModel):
-    person_id: str = Field(min_length=1, max_length=64)
-    kind: Literal["log", "monthly", "stage"] = "log"
-    cursor: str | None = None
-
-
-class SubmitReviewRequest(StrictModel):
-    person_id: str = Field(min_length=1, max_length=64)
+class BotSubmitReviewRequest(WorkBuddyAuthRequest):
     item_id: str = Field(min_length=1, max_length=128)
     decision: Literal["accept", "edit"]
     edited: EditedReview | None = None
 
 
 class SubmitWorkLogRequest(SubmitWorkLog):
-    pass
+    # person_id 留给网页端；机器人路由按姓名 + 后四位认人，不认请求体里的 person_id。
+    name: str = Field(min_length=1, max_length=32)
+    code: str = Field(min_length=1, max_length=32)
+
+
+class LogsQueryRequest(WorkBuddyAuthRequest):
+    target: QueryTarget | None = None
+    range: DateRange
+    offset: int = 0
