@@ -11,6 +11,7 @@ from datetime import date, datetime, timezone
 from recordhub.external.persistence.mysql_organization import MySqlConnection
 from recordhub.internal.organization import Organization
 from recordhub.internal.worklog import WorkLog
+from recordhub.internal.worklog.submission import submittable_departments
 
 
 class MySqlSubmissionStats:
@@ -70,9 +71,11 @@ class MySqlSubmissionStats:
             submitted_by_dept.setdefault(log.department_id, set()).add(log.person_id)
         rows = []
         for department in organization.departments:
+            # 应交口径与提醒一致：只算在该部门担任基层或骨干的在职成员。
             expected = [
                 person.person_id
                 for person, _membership in organization.members_in_department(department.department_id)
+                if department.department_id in submittable_departments(person, organization)
             ]
             done = sorted(set(expected) & submitted_by_dept.get(department.department_id, set()))
             missing = [pid for pid in expected if pid not in set(done)]

@@ -38,6 +38,8 @@ class MySqlSubmissionStatsTests(TestCase):
             persons=[
                 Person(person_id="P1", name="甲", role="基层学生", department_id="D1"),
                 Person(person_id="P2", name="乙", role="基层学生", department_id="D1"),
+                # 部长不算应交：应交口径与提醒一致（只算基层/骨干）。
+                Person(person_id="M1", name="部长", role="部长", department_id="D1"),
             ],
             departments=[Department(department_id="D1", name="D1部门", minister_id="M1")],
         )

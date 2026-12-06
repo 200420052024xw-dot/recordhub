@@ -228,9 +228,14 @@ class MorningReportTests(unittest.TestCase):
                                 snapshots=FakeSnapshots(snapshot_with_units([])))
         service.morning_report(REVIEW_DAY)
         by_user = {r.receive_id: r.message for r in notifications.requests}
-        self.assertIn("应交 4 人", by_user["m1user"])  # D1: M1/B1/S1/S2（部长也交日志）
+        # 应交口径与提醒一致：只算基层/骨干（D1: B1/S1/S2），部长自己不算应交。
+        self.assertIn("应交 3 人", by_user["m1user"])
         self.assertIn("实交 1 人", by_user["m1user"])
-        self.assertIn("未交：张骨干、王部长、学生乙", by_user["m1user"])
+        self.assertIn("未交：张骨干、学生乙", by_user["m1user"])
+        self.assertNotIn("王部长", by_user["m1user"])
+        # D2: S3（基层）应交，部长 M2 不算。
+        self.assertIn("应交 1 人", by_user["m2user"])
+        self.assertIn("未交：学生丙", by_user["m2user"])
         self.assertIn("审批入口：https://w.jxselab.com/recordhub", by_user["m1user"])
 
 

@@ -168,6 +168,35 @@ def create_app(application: Any) -> FastAPI:
             raise HTTPException(status_code=404, detail="NO_PERSON")
         raise HTTPException(status_code=400, detail="IDENTITY_CONFLICT")
 
+    def review_day(window: dict[str, object]) -> date | None:
+        """审核当天是哪天：路由没有时钟，从审核窗口的截止时间上取。"""
+        deadline = str((window or {}).get("deadline_at", ""))
+        try:
+            return date.fromisoformat(deadline[:10])
+        except ValueError:
+            return None
+
+    def mark_submitted(
+        person_id: str,
+        items: list[dict[str, object]],
+        window: dict[str, object],
+    ) -> list[dict[str, object]]:
+        """待审列表逐条标记是否已确认。
+
+        生产环境走 direct_logs，待批列表里已经包含已确认的条目；这里按
+        网页端同一份「当天已提交」记录打标，机器人据此显示「已确认」。
+        """
+        day = review_day(window)
+        submitted = (
+            application.reviews.submitted(person_id, "log", day)
+            if day is not None and items
+            else {}
+        )
+        return [
+            {**item, "submitted": str(item.get("item_id", "")) in submitted}
+            for item in items
+        ]
+
     @app.get("/api/v1/health/live")
     def live() -> dict[str, str]:
         return {"status": "ok"}
@@ -478,6 +507,12 @@ def create_app(application: Any) -> FastAPI:
         pending = application.reviews.pending(
             PendingReviews(person_id=person.person_id, kind="log", include_closed=True)
         )
+        window = pending.get("window") or application.reviews.window()
+        items = mark_submitted(
+            person.person_id,
+            list(pending.get("items") or []),
+            window,
+        )
         return {
             "person_id": person.person_id,
             "name": person.name,
@@ -494,7 +529,8 @@ def create_app(application: Any) -> FastAPI:
                 }
                 for department_id in submittable
             ],
-            "can_review": bool(pending.get("items")),
+            # 已确认的条目不算待办：没有未确认的条目就不能再审。
+            "can_review": any(not item["submitted"] for item in items),
             "can_query": True,
             "query_scope": widest_scope(person),
             "submit_window": application.submissions.submit_window(),
@@ -535,10 +571,15 @@ def create_app(application: Any) -> FastAPI:
             )
         )
         payload = _query_result(result)
+        window = payload.get("window", {})
         return {
-            "window": payload.get("window", {}),
+            "window": window,
             "deadlines": payload.get("deadlines", []),
-            "items": payload.get("items", []),
+            "items": mark_submitted(
+                person.person_id,
+                list(payload.get("items") or []),
+                window,
+            ),
         }
 
     @app.post("/api/v1/workbuddy/reviews", dependencies=[Depends(require_workbuddy)])

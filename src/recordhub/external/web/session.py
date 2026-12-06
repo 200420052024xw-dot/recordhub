@@ -1,7 +1,7 @@
 """登录会话：HMAC 签名的 cookie，不落库。
 
-写法与 ``external/api/cursor.py`` 一致：base64url 的 JSON 负载加一段
-HMAC-SHA256 签名。密钥来自 ``RECORDHUB_WEB_SESSION_SECRET``。
+写法：base64url 的 JSON 负载加一段 HMAC-SHA256 签名。
+密钥来自 ``RECORDHUB_WEB_SESSION_SECRET``。
 """
 
 from __future__ import annotations

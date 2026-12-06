@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS department_monthly_meeting_focus (
 CREATE TABLE IF NOT EXISTS worklog_submission_stats (
   stat_date     DATE        NOT NULL COMMENT '统计的日志日期',
   department_id VARCHAR(16) NOT NULL,
-  expected      INT         NOT NULL DEFAULT 0 COMMENT '应交人数（在职且属该部门）',
+  expected      INT         NOT NULL DEFAULT 0 COMMENT '应交人数（在职且在该部门任基层/骨干）',
   submitted     INT         NOT NULL DEFAULT 0 COMMENT '实交人数',
   missing_ids   TEXT        NULL     COMMENT '未交 person_id，逗号分隔',
   snapshot_kind VARCHAR(16) NOT NULL COMMENT 't2200 / t2300 / final',

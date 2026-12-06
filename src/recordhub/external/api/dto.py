@@ -104,4 +104,5 @@ class SubmitWorkLogRequest(SubmitWorkLog):
 class LogsQueryRequest(WorkBuddyAuthRequest):
     target: QueryTarget | None = None
     range: DateRange
-    offset: int = 0
+    # 负数偏移会翻到列表前面去，直接判非法。
+    offset: int = Field(default=0, ge=0)

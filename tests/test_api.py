@@ -136,6 +136,7 @@ class FakeReviews:
     def __init__(self):
         self.requests = []
         self.pending_requests = []
+        self.submitted_requests = []
         self.window_state = {
             "state": "open",
             "opens_at": "2026-12-06T00:00:00+08:00",
@@ -154,10 +155,16 @@ class FakeReviews:
             "items": [{"item_id": "L1:B001", "kind": "log_evaluation"}],
             "next_offset": None,
         }
+        # 已确认记录：item_id -> 提交记录。
+        self.submitted_result: dict[str, dict] = {}
 
     def pending(self, request):
         self.pending_requests.append(request)
         return dict(self.pending_result)
+
+    def submitted(self, person_id, kind, day):
+        self.submitted_requests.append((person_id, kind, day))
+        return dict(self.submitted_result)
 
     def submit(self, request):
         self.requests.append(request)
@@ -424,13 +431,33 @@ class WorkBuddyRouteTests(unittest.TestCase):
         self.assertEqual(request.difficulties, "接口联调")
         self.assertEqual(request.reflection, "先读源码")
 
-    def test_submit_without_identity_is_404(self):
+    def test_submit_ignores_body_person_id_and_department_selection_flag(self):
+        """机器人按姓名 + 后四位认人：请求体里的 person_id 不作数。"""
+        response = self.client.post(
+            "/api/v1/workbuddy/work-logs",
+            headers=WORKBUDDY,
+            json={
+                "name": "王小明",
+                "code": "5678",
+                "person_id": "P999",
+                "require_department_selection": True,
+                "progress": "联调完成",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        request = self.application.submissions.requests[0]
+        self.assertEqual(request.person_id, "P001")
+        # 机器人不转发网页端的「必须选部门」开关。
+        self.assertFalse(request.require_department_selection)
+
+    def test_identity_conflict_is_400(self):
         response = self.client.post(
             "/api/v1/workbuddy/work-logs",
             headers=WORKBUDDY,
             json={"name": "王小明", "code": "9999", "progress": "联调完成"},
         )
         self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["message"], "IDENTITY_CONFLICT")
         self.assertEqual(self.application.submissions.requests, [])
 
     def test_pending_reviews_returns_window_and_items(self):
@@ -449,6 +476,70 @@ class WorkBuddyRouteTests(unittest.TestCase):
         self.assertEqual(request.kind, "log")
         self.assertTrue(request.include_closed)
         self.assertEqual(request.page_size, 10_000)
+
+    def test_pending_reviews_marks_already_confirmed_items(self):
+        """待批列表里已确认的条目要带 submitted 标记，机器人据此显示「已确认」。"""
+        self.application.reviews.pending_result = {
+            "code": "OK",
+            "window": self.application.reviews.window_state,
+            "deadlines": [
+                {
+                    "kind": "log_evaluation",
+                    "count": 2,
+                    "deadline_at": "2026-12-06T22:00:00+08:00",
+                }
+            ],
+            "items": [
+                {"item_id": "L1:B001", "kind": "log_evaluation"},
+                {"item_id": "L2:B001", "kind": "log_evaluation"},
+            ],
+            "next_offset": None,
+        }
+        self.application.reviews.submitted_result = {"L1:B001": {"decision": "accept"}}
+        response = self.client.post(
+            "/api/v1/workbuddy/reviews/pending",
+            headers=WORKBUDDY,
+            json={"name": "王小明", "code": "5678"},
+        )
+        self.assertEqual(response.status_code, 200)
+        items = {item["item_id"]: item for item in response.json()["items"]}
+        self.assertTrue(items["L1:B001"]["submitted"])
+        self.assertFalse(items["L2:B001"]["submitted"])
+        # 「当天」的日期从审核窗口的截止时间推出来，路由本身没有时钟。
+        self.assertEqual(
+            self.application.reviews.submitted_requests,
+            [("P001", "log", date(2026, 12, 6))],
+        )
+
+    def test_verify_can_review_is_false_when_all_items_are_confirmed(self):
+        """全都确认过了：还能审 = 否，不能让机器人空跑一趟。"""
+        self.application.reviews.submitted_result = {"L1:B001": {"decision": "accept"}}
+        response = self.client.post(
+            "/api/v1/workbuddy/verify",
+            headers=WORKBUDDY,
+            json={"name": "王小明", "code": "5678"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["can_review"])
+
+    def test_verify_can_review_is_true_when_some_item_is_still_open(self):
+        self.application.reviews.pending_result = {
+            "code": "OK",
+            "window": self.application.reviews.window_state,
+            "deadlines": [],
+            "items": [
+                {"item_id": "L1:B001", "kind": "log_evaluation"},
+                {"item_id": "L2:B001", "kind": "log_evaluation"},
+            ],
+        }
+        self.application.reviews.submitted_result = {"L1:B001": {"decision": "accept"}}
+        response = self.client.post(
+            "/api/v1/workbuddy/verify",
+            headers=WORKBUDDY,
+            json={"name": "王小明", "code": "5678"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["can_review"])
 
     def test_bot_review_submit_forwards_resolved_person(self):
         response = self.client.post(
@@ -492,6 +583,21 @@ class WorkBuddyRouteTests(unittest.TestCase):
         self.assertEqual(request.target.type, "self")
         self.assertEqual(request.range.shortcut, "this_week")
         self.assertEqual(request.offset, 2)
+
+    def test_logs_negative_offset_is_rejected(self):
+        response = self.client.post(
+            "/api/v1/workbuddy/logs",
+            headers=WORKBUDDY,
+            json={
+                "name": "王小明",
+                "code": "5678",
+                "range": {"shortcut": "this_week"},
+                "offset": -1,
+            },
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["error"]["code"], "validation_error")
+        self.assertEqual(self.application.queries.requests, [])
 
     def test_logs_without_identity_is_404(self):
         response = self.client.post(

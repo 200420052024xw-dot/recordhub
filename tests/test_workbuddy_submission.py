@@ -163,6 +163,16 @@ class SubmissionCoverageTests(unittest.TestCase):
         result = service.submit(submit_request(department_ids=["D02"]))
         self.assertEqual(result.code, "DEPARTMENT_UNKNOWN")
 
+    def test_not_covered_skips_departments_that_are_no_longer_submittable(self):
+        """今天早些时候交了 D02，现在 D02 已停用 → 不用再提醒补交 D02。"""
+        inbox = MemoryInbox()
+        inbox.save(staged("D02"))
+        service = build_service(inbox, build_organization(d02_active=False))
+        result = service.submit(submit_request(department_ids=["D01"]))
+        self.assertEqual(result.code, "OK")
+        self.assertEqual(result.submitted_department_ids, ["D01"])
+        self.assertEqual(result.not_covered, [])
+
 
 if __name__ == "__main__":
     unittest.main()

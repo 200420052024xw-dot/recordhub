@@ -331,11 +331,17 @@ class WorklogReminderService:
     # ------------------------------------------------------------------ 内部
 
     def _submitted_by_department(self, review_date: date, organization):
+        """部门应交/实交名单。
+
+        应交口径与提醒、提交服务一致：只算在该部门担任基层或骨干的在职成员
+        （部长自己不交日志，不进应交名单）。
+        """
         expected: dict[str, list[str]] = defaultdict(list)
         for department in organization.departments:
             expected[department.department_id] = [
                 person.person_id
                 for person, _membership in organization.members_in_department(department.department_id)
+                if department.department_id in submittable_departments(person, organization)
             ]
         submitted: dict[str, set[str]] = defaultdict(set)
         for item in self.inbox.pending(review_date).values():

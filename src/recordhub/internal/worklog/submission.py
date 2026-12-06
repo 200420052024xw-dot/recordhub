@@ -194,12 +194,16 @@ class WorkLogSubmissionService:
         now = self.clock.now().astimezone(SHANGHAI)
         destination_ids = list(dict.fromkeys(selected if selected is not None else targets))
         # 本次没覆盖、但今天已经有内容的部门：这些部门仍是旧日志，要提醒用户。
+        # 只报当前还能提交的部门：已经停用或不再任职的部门不用再提醒。
         not_covered = sorted(
-            {
-                item.department_id
-                for item in self.inbox.pending(now.date()).values()
-                if item.person_id == person.person_id and item.department_id
-            }
+            (
+                {
+                    item.department_id
+                    for item in self.inbox.pending(now.date()).values()
+                    if item.person_id == person.person_id and item.department_id
+                }
+                & set(targets)
+            )
             - set(destination_ids)
         )
         submission = WorkLogSubmission(
