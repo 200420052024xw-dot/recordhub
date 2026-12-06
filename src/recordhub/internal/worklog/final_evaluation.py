@@ -9,7 +9,7 @@ from recordhub.internal.worklog.units import effective_text, units_for_log
 AI_UNCONFIRMED_MARK = "注：本条评价由 AI 生成，无上级确认"
 FAILED_TEXT = "评价生成失败"
 _INLINE_WHITESPACE = re.compile(r"[ \t\u3000]+")
-_INLINE_POINT = re.compile(r"\s+(?=\d+[)、.]\s*)")
+_INLINE_POINT = re.compile(r"\s+(?=\d+[)、.]\s*)|(?<=[。！？；;])\s*(?=\d+[)、.]\s*)")
 _POINT_PREFIX = re.compile(r"^\d+[)、.]\s*")
 
 

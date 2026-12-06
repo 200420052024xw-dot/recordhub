@@ -35,6 +35,13 @@ def _excerpt(text: str, limit: int = _EXCERPT_LIMIT) -> str:
     return cleaned[:limit].rstrip() + "……（原文过长，已截断）"
 
 
+def _log_original(log: WorkLog) -> str:
+    """日志原文：快照里已带 full_log 就用；旧快照缺字段时按四段现拼。"""
+    if (log.full_log or "").strip():
+        return log.full_log
+    return WorkLog.compose(log.progress, log.difficulties, log.reflection, log.other)
+
+
 class Clock(Protocol):
     def now(self) -> datetime: ...
 
@@ -254,19 +261,15 @@ class WorklogReminderService:
             if student is None:
                 continue
             body = "\n———\n".join(
-                f"日志原文：{_excerpt(log.full_log)}\n\n{text}" for log, text in entries
+                f"日志原文：{_excerpt(_log_original(log))}\n\n{text}" for log, text in entries
             )
             message = f"【日志反馈】您 {date_cn(review_date)} 的工作日志评价：\n{body}"
-            if self.web_base_url:
-                message += f"\n详情：{self.web_base_url}"
             if len(message.encode("utf-8")) > _MAX_WECOM_BYTES:
                 # 企微文本上限 2048 字节：超限时撤掉原文，保住评价本身。
                 body = "\n———\n".join(
-                    f"日志原文：（较长，请见网页）\n\n{text}" for log, text in entries
+                    f"日志原文：（较长，已省略）\n\n{text}" for log, text in entries
                 )
                 message = f"【日志反馈】您 {date_cn(review_date)} 的工作日志评价：\n{body}"
-                if self.web_base_url:
-                    message += f"\n详情：{self.web_base_url}"
             results.append(
                 self._send(f"{review_date}:FEEDBACK:{person_id}", student.notify_target(),
                            message, "report", review_date, context)

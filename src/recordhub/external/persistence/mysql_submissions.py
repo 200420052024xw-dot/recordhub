@@ -76,6 +76,9 @@ class MySqlSubmissionInbox:
                 submitted_at=row["submitted_at"].replace(tzinfo=timezone.utc),
                 progress=row["progress"], difficulties=row["difficulties"],
                 reflection=row["reflection"], other=row["other_text"],
+                full_log=WorkLog.compose(
+                    row["progress"], row["difficulties"], row["reflection"], row["other_text"],
+                ),
             )
             for row in self._rows(start, end)
         ], {}
