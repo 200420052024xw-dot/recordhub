@@ -197,14 +197,14 @@ class AdminAlertHandler(logging.Handler):
                             try:
                                 sent = self.messages.send_text(self.admin_recipient, parts[index],
                                     idempotency_key=f"admin-alert:{item['id']}:{index}")
-                                if not sent.get("message_id"):
-                                    raise ValueError("管理员告警未返回 message_id")
+                                if int(sent.get("errcode", -1)) != 0:
+                                    raise ValueError(f"管理员告警发送被拒：{sent.get('errmsg')}")
                             except Exception as exc:
                                 self.store.delivery_failed(item, self.owner, definite=True)
                                 logger.exception("admin_alert_delivery_failed event_id=%s", item["id"])
                                 break
                             self.store.sent_part(item, self.owner, index + 1, index + 1 == len(parts))
-                            logger.info("admin_alert_sent event_id=%s message_id=%s", item["id"], sent["message_id"])
+                            logger.info("admin_alert_sent event_id=%s msgid=%s", item["id"], sent.get("msgid"))
                         continue
                 except Exception:
                     logger.exception("admin_alert_worker_failed")
