@@ -285,9 +285,8 @@ class WorklogReminderService:
                 for backbone, students in sorted(backlog.items())
             ]
             message = (
-                f"【评价督办】{date_cn(review_date)} 的日志评价已截止，贵部门还有漏评：\n"
+                f"【通报批评】{date_cn(review_date)} 的日志评价已截止，贵部门以下骨干未按时完成评价：\n"
                 + "\n".join(lines)
-                + "\n请督促相关骨干尽快补评。"
             )
             results.append(
                 self._send(f"{review_date}:ACCOUNT:{minister_id}",
@@ -300,7 +299,7 @@ class WorklogReminderService:
                 if evaluator is not None:
                     entries.append(f"- {evaluator.name}：{'、'.join(students)}")
             message = (
-                f"【评价督办】{date_cn(review_date)} 的日志评价已截止，以下部长未完成审核：\n"
+                f"【通报批评】{date_cn(review_date)} 的日志评价已截止，以下部长未按时完成评价：\n"
                 + "\n".join(entries)
             )
             results.append(
