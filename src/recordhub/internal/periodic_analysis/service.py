@@ -560,7 +560,7 @@ class PeriodicAnalysisService:
                                 f"minister:{draft.department_id}",
                                 minister,
                                 f"【{_date_cn(run.start_date)} 至 {_date_cn(run.end_date)} 阶段工作总结待确认】\n"
-                                "请核对本部门阶段工作总结并在网页确认。"
+                                "请核对本部门阶段工作总结并在网页确认"
                                 + (f"\n确认入口：{self.web_base_url}" if self.web_base_url else ""),
                                 "review",
                                 context,
