@@ -723,7 +723,7 @@ class WorkLogReviewService:
                     expected_ids = expected
                     missing_ids = missing_names
                 lines = [
-                    f"{greeting(evaluator)}请评价以下{scope} "
+                    f"请评价以下{scope} "
                     f"{date_cn(snapshot.target_date)} 的工作日志：",
                     "、".join(entries),
                     f"应交 {len(expected_ids)} 人，实交 {len(expected_ids) - len(missing_ids)} 人",

@@ -18,7 +18,7 @@ from recordhub.internal.notification import (
 )
 from recordhub.internal.organization import Person
 from recordhub.internal.worklog.models import DailySnapshot, UnitStatus, WorkLog
-from recordhub.internal.worklog.rules import date_cn, greeting
+from recordhub.internal.worklog.rules import date_cn
 from recordhub.internal.worklog.submission import submittable_departments
 
 # 企微文本消息上限 2048 字节（UTF-8）；日志原文在消息里限长，整体超限时撤掉原文保评价。
@@ -179,7 +179,7 @@ class WorklogReminderService:
                 )
             else:
                 message = (
-                    f"{greeting(evaluator)}今日评价审批还剩 {len(units)} 条未完成，"
+                    f"今日评价审批还剩 {len(units)} 条未完成，"
                     "22:30 截止。"
                 )
             if self.web_base_url:
