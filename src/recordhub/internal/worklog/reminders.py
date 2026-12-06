@@ -16,8 +16,10 @@ from recordhub.internal.notification import (
     DeliveryResult,
     NotificationRequest,
 )
+from recordhub.internal.organization import Person
 from recordhub.internal.worklog.models import DailySnapshot, UnitStatus
 from recordhub.internal.worklog.rules import date_cn, greeting
+from recordhub.internal.worklog.submission import submittable_departments
 from recordhub.internal.worklog.units import evaluation_table_for
 
 MINISTER_TABLE = "human_evaluations"
@@ -85,17 +87,30 @@ class WorklogReminderService:
     # ------------------------------------------------------------- 成员提醒
 
     def remind_unsubmitted(self, target_date: date, *, kind: str) -> dict[str, object]:
-        """22:00/23:00 两轮：给当天还没交日志的人发提醒，并拍提交统计快照。"""
+        """22:00/23:00 两轮：给当天还没交日志的人发提醒，并拍提交统计快照。
+
+        缺交按「人 × 部门」判定：应交部门 = 有基层/骨干任职且部门在编；
+        只要还有一个应交部门没交，就提醒本人一次并点名缺交部门。
+        """
         organization = self.organization.get()
-        submitted = {item.person_id for item in self.inbox.pending(target_date).values()}
-        missing = [
-            person
-            for person in organization.persons
-            if person.active and person.membership_list() and person.person_id not in submitted
-        ]
+        covered: dict[str, set[str]] = defaultdict(set)
+        for item in self.inbox.pending(target_date).values():
+            if item.person_id and item.department_id:
+                covered[item.person_id].add(item.department_id)
+        departments = organization.department_map()
+        missing: list[tuple[Person, list[str]]] = []
+        for person in organization.persons:
+            if not person.active:
+                continue
+            expected = set(submittable_departments(person, organization))
+            if not expected:
+                continue
+            absent = sorted(expected - covered.get(person.person_id, set()))
+            if absent:
+                missing.append((person, absent))
         context = DeliveryContext(mode=DeliveryMode.AUTOMATIC, target_date=target_date)
         results = []
-        for person in missing:
+        for person, absent in missing:
             if kind == "t2300":
                 message = (
                     f"【最后提醒】您 {date_cn(target_date)} 的工作日志仍未提交，"
@@ -103,6 +118,11 @@ class WorklogReminderService:
                 )
             else:
                 message = f"【日志提醒】您 {date_cn(target_date)} 的工作日志还未提交，请尽快填写。"
+            names = [
+                departments[department_id].name if department_id in departments else department_id
+                for department_id in absent
+            ]
+            message += f"\n缺交部门：{'、'.join(names)}"
             if self.web_base_url:
                 message += f"\n填写入口：{self.web_base_url}"
             message += "\n今晚 23:59 截止。"

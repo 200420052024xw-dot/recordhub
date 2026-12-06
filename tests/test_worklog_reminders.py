@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 from recordhub.internal.kernel import SHANGHAI
 from recordhub.internal.notification import NotificationRequest
-from recordhub.internal.organization import Department, Organization, Person
+from recordhub.internal.organization import Department, Membership, Organization, Person
 from recordhub.internal.worklog.models import (
     DailySnapshot,
     LogEvaluationState,
@@ -33,6 +33,31 @@ def build_organization() -> Organization:
         departments=[
             Department(department_id="D1", name="D1部门", minister_id="M1"),
             Department(department_id="D2", name="D2部门", minister_id="M2"),
+        ],
+    )
+
+
+def build_cross_department_organization() -> Organization:
+    """提醒用例专用组织：X1 在 D1+D2 有基层任职（应交两个部门），M1 是部长（无应交部门）。"""
+    return Organization(
+        persons=[
+            Person(person_id="M1", name="王部长", role="部长", department_id="D1", wecom_userid="m1user"),
+            Person(
+                person_id="X1",
+                name="学生丁",
+                role="基层学生",
+                department_id="D1",
+                wecom_userid="x1user",
+                memberships=[
+                    Membership(department_id="D1", role="基层学生", primary=True),
+                    Membership(department_id="D2", role="基层学生"),
+                ],
+            ),
+            Person(person_id="S1", name="学生甲", role="基层学生", department_id="D1", wecom_userid="s1user"),
+        ],
+        departments=[
+            Department(department_id="D1", name="D1部门", minister_id="M1"),
+            Department(department_id="D2", name="D2部门", minister_id="M1"),
         ],
     )
 
@@ -98,11 +123,15 @@ def snapshot_with_units(units: list[LogEvaluationState]) -> DailySnapshot:
     )
 
 
-def build_service(*, notifications=None, inbox=None, snapshots=None, supervisor="HuangQing"):
+def build_service(*, notifications=None, inbox=None, snapshots=None, supervisor="HuangQing",
+                  organization=None):
     clock = MagicMock()
     clock.now.return_value = NOW
+    directory = MagicMock(
+        get=lambda: organization if organization is not None else build_organization()
+    )
     return WorklogReminderService(
-        clock=clock, organization=MagicMock(get=lambda: build_organization()),
+        clock=clock, organization=directory,
         inbox=MagicMock() if inbox is None else inbox,
         notifications=notifications or FakeNotifications(),
         stats=FakeStats(), snapshots=snapshots or FakeSnapshots(None),
@@ -120,14 +149,17 @@ class RemindUnsubmittedTests(unittest.TestCase):
         service = build_service(notifications=notifications, inbox=inbox)
         result = service.remind_unsubmitted(REVIEW_DAY, kind="t2200")
         notified = {request.receive_id for request in notifications.requests}
-        # S2 未交 → 提醒；B1/S3 也没交但同样应被提醒（全体有任职的在职成员）；无 userid 的人跳过
+        # S2 未交 → 提醒；B1/S3 也没交但同样应被提醒（有基层/骨干任职的在职成员）；
+        # 部长无应交部门 → 不提醒；无 userid 的人跳过
         self.assertIn("s2user", notified)
         self.assertIn("b1user", notified)
+        self.assertNotIn("m1user", notified)
+        self.assertNotIn("m2user", notified)
         content = {request.receive_id: request.message for request in notifications.requests}
         self.assertIn("还未提交", content["s2user"])
         self.assertIn("填写入口：https://w.jxselab.com/recordhub", content["s2user"])
         self.assertEqual("t2200", result["kind"])
-        self.assertEqual(5, result["missing"])  # 除 S1 外全员未交（含部长）
+        self.assertEqual(3, result["missing"])  # B1/S2/S3 未交（部长不算应交）
         self.assertIn((REVIEW_DAY, "t2200"), service.stats.published)
 
     def test_final_round_uses_last_call_wording(self):
@@ -141,6 +173,49 @@ class RemindUnsubmittedTests(unittest.TestCase):
         self.assertIn("最后提醒", message)
         self.assertEqual("reminder", next(
             r.message_type for r in notifications.requests if r.receive_id == "s2user"))
+
+    def test_cross_department_person_reminded_for_missing_department(self):
+        # X1 应交 D1+D2，今天只交了 D1 → 仍然提醒，并点名缺交的 D2
+        inbox = MagicMock()
+        inbox.pending.return_value = {"X1:D1": submission("X1", "D1", "学生丁")}
+        inbox.logs_for_date.return_value = ([], {})
+        notifications = FakeNotifications()
+        service = build_service(notifications=notifications, inbox=inbox,
+                                organization=build_cross_department_organization())
+        result = service.remind_unsubmitted(REVIEW_DAY, kind="t2200")
+        sent = [request for request in notifications.requests if request.receive_id == "x1user"]
+        self.assertEqual(1, len(sent))  # 一人一条消息
+        message = sent[0].message
+        self.assertIn("缺交部门：D2部门", message)
+        self.assertNotIn("缺交部门：D1部门", message)
+        self.assertLess(message.index("缺交部门"), message.index("今晚 23:59 截止"))
+        self.assertEqual(2, result["missing"])  # X1 缺 D2、S1 缺 D1（按人计）
+
+    def test_single_department_submitter_not_reminded(self):
+        # S1 只有一个应交部门且已交 → 不提醒
+        inbox = MagicMock()
+        inbox.pending.return_value = {"S1:D1": submission("S1", "D1", "学生甲")}
+        inbox.logs_for_date.return_value = ([], {})
+        notifications = FakeNotifications()
+        service = build_service(notifications=notifications, inbox=inbox,
+                                organization=build_cross_department_organization())
+        result = service.remind_unsubmitted(REVIEW_DAY, kind="t2200")
+        notified = {request.receive_id for request in notifications.requests}
+        self.assertNotIn("s1user", notified)
+        self.assertEqual(1, result["missing"])  # 只剩 X1 缺 D2
+
+    def test_person_without_submittable_roles_not_reminded(self):
+        # 部长没有基层/骨干任职 → 没有应交部门 → 不提醒
+        inbox = MagicMock()
+        inbox.pending.return_value = {}
+        inbox.logs_for_date.return_value = ([], {})
+        notifications = FakeNotifications()
+        service = build_service(notifications=notifications, inbox=inbox,
+                                organization=build_cross_department_organization())
+        result = service.remind_unsubmitted(REVIEW_DAY, kind="t2200")
+        notified = {request.receive_id for request in notifications.requests}
+        self.assertNotIn("m1user", notified)
+        self.assertEqual(2, result["missing"])  # X1 缺 D1+D2，S1 缺 D1
 
 
 class MorningReportTests(unittest.TestCase):
