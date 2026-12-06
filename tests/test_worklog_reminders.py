@@ -281,7 +281,7 @@ class AccountabilityTests(unittest.TestCase):
         routed = [(r.receive_id, r.message) for r in notifications.requests]
         # 骨干未评 S2 → S2 所在 D1 的部长 M1
         backbone_notice = [message for receive_id, message in routed if receive_id == "m1user"]
-        self.assertTrue(any("张骨干" in m and "学生乙" in m for m in backbone_notice))
+        self.assertTrue(any("张骨干" in m for m in backbone_notice))
         # 部长（M2）未审 → 总督查
         supervisor_notice = [message for receive_id, message in routed if receive_id == "HuangQing"]
         self.assertTrue(any("李部长" in m for m in supervisor_notice))

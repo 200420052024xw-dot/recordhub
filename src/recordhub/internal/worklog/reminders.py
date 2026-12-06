@@ -281,8 +281,8 @@ class WorklogReminderService:
             if minister is None:
                 continue
             lines = [
-                f"- 骨干 {backbone} 未评：{'、'.join(students)}"
-                for backbone, students in sorted(backlog.items())
+                f"- {backbone}"
+                for backbone in sorted(backlog)
             ]
             message = (
                 f"【通报批评】{date_cn(review_date)} 的日志评价已截止，贵部门以下骨干未按时完成评价：\n"
@@ -294,10 +294,10 @@ class WorklogReminderService:
             )
         if self.supervisor_userid and minister_missing:
             entries = []
-            for evaluator_id, students in sorted(minister_missing.items()):
+            for evaluator_id in sorted(minister_missing):
                 evaluator = people.get(evaluator_id)
                 if evaluator is not None:
-                    entries.append(f"- {evaluator.name}：{'、'.join(students)}")
+                    entries.append(f"- {evaluator.name}")
             message = (
                 f"【通报批评】{date_cn(review_date)} 的日志评价已截止，以下部长未按时完成评价：\n"
                 + "\n".join(entries)
