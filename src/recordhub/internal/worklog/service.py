@@ -688,12 +688,18 @@ class WorkLogReviewService:
                 missing_names = [name.split("·")[-1] for name in missing]
                 scope = "骨干" if table_name == "human_evaluations" else "成员"
                 if channel == "minister":
-                    # 部长看整个部门的提交盘面（独立晨报已撤销）。
+                    # 部长看整个部门的提交盘面（独立晨报已撤销）；未交点名到「X部门的Y」。
+                    departments = snapshot.organization.department_map()
                     department_id = (units[0].department_ids or [""])[0]
                     expected_ids, missing_ids = _department_submission(
                         snapshot, department_id, people
                     )
-                    missing_display = [people[pid].name for pid in missing_ids]
+                    dept_name = (
+                        departments[department_id].name
+                        if department_id in departments
+                        else department_id
+                    )
+                    missing_display = [f"{dept_name}的{people[pid].name}" for pid in missing_ids]
                 else:
                     # 骨干只看自己名下基层的情况。
                     expected_ids = expected
