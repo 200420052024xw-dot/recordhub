@@ -688,7 +688,7 @@ class WorkLogReviewService:
                 missing_names = [name.split("·")[-1] for name in missing]
                 scope = "骨干" if table_name == "human_evaluations" else "成员"
                 if channel == "minister":
-                    # 部长看整个部门的提交盘面（独立晨报已撤销）；未交点名到「X部门的Y」。
+                    # 部长看整个部门的提交盘面（独立晨报已撤销）；未交按分管骨干分组列出。
                     departments = snapshot.organization.department_map()
                     department_id = (units[0].department_ids or [""])[0]
                     expected_ids, missing_ids = _department_submission(
@@ -699,19 +699,54 @@ class WorkLogReviewService:
                         if department_id in departments
                         else department_id
                     )
-                    missing_display = [f"{dept_name}的{people[pid].name}" for pid in missing_ids]
+                    backbone_groups: dict[str, list[str]] = defaultdict(list)
+                    backbone_self: list[str] = []
+                    unassigned: list[str] = []
+                    for pid in missing_ids:
+                        person = people[pid]
+                        membership = next(
+                            (m for m in person.membership_list() if m.department_id == department_id),
+                            None,
+                        )
+                        leader = membership.leader_id if membership else None
+                        if leader:
+                            backbone_groups[leader].append(pid)
+                        elif any(
+                            m.department_id == department_id and m.role == ROLE_BACKBONE
+                            for m in person.membership_list()
+                        ):
+                            backbone_self.append(pid)
+                        else:
+                            unassigned.append(pid)
                 else:
                     # 骨干只看自己名下基层的情况。
                     expected_ids = expected
-                    missing_display = missing_names
+                    missing_ids = missing_names
                 lines = [
                     f"{greeting(evaluator)}请评价以下{scope} "
                     f"{date_cn(snapshot.target_date)} 的工作日志：",
                     "、".join(entries),
-                    f"应交 {len(expected_ids)} 人，实交 {len(expected_ids) - len(missing_display)} 人",
+                    f"应交 {len(expected_ids)} 人，实交 {len(expected_ids) - len(missing_ids)} 人",
                 ]
-                if missing_display:
-                    lines.append(f"未交：{'、'.join(missing_display)}（请督促同学提交）")
+                if channel == "minister":
+                    lines.append("未交：")
+                    for leader_id in sorted(backbone_groups):
+                        junior_names = "、".join(
+                            people[pid].name for pid in backbone_groups[leader_id]
+                        )
+                        lines.append(f"        {people[leader_id].name}骨干：{junior_names}")
+                    if backbone_self:
+                        lines.append(
+                            "        骨干本人未交："
+                            + "、".join(people[pid].name for pid in backbone_self)
+                        )
+                    if unassigned:
+                        lines.append(
+                            "        未分配骨干："
+                            + f"{dept_name}的" + "、".join(people[pid].name for pid in unassigned)
+                        )
+                elif missing_ids:
+                    lines.append(f"未交：{'、'.join(missing_ids)}（请督促同学提交）")
                 if self.web_base_url:
                     lines.append(f"审批入口：{self.web_base_url}")
                 message = "\n".join(lines)
