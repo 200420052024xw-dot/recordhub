@@ -8,7 +8,6 @@ from pydantic import ConfigDict, Field
 from recordhub.internal.kernel import SHANGHAI, Clock, StrictModel
 from recordhub.internal.organization import Organization, OrganizationDirectory
 from recordhub.internal.organization.access import QueryTarget, ScopeResolver
-from recordhub.internal.worklog.final_evaluation import render_final_evaluation
 from recordhub.internal.worklog.models import DailySnapshot
 from recordhub.internal.worklog.ports import WorkLogRepository
 
@@ -119,7 +118,10 @@ class WorkLogQueryService:
         except ValueError as exc:
             return {"code": str(exc), "person_id": person.person_id}
         logs, _ = self.logs.logs_in_window(start, end, organization)
-        snapshots = self.snapshots.snapshots(start, end)
+        # 只为真正有提交的日期取快照：全量窗口下逐日合成快照不可接受。
+        snapshots: dict[date, DailySnapshot] = {}
+        for day in sorted({log.submitted_at.astimezone(SHANGHAI).date() for log in logs}):
+            snapshots.update(self.snapshots.snapshots(day, day))
         people = organization.person_map()
         items: list[dict[str, object]] = []
         submitted = 0
@@ -129,7 +131,12 @@ class WorkLogQueryService:
             submitted += 1
             day = log.submitted_at.astimezone(SHANGHAI).date()
             snapshot = snapshots.get(day)
-            evaluation = render_final_evaluation(snapshot, log.log_id) if snapshot else ""
+            # 只有定稿链写回的评语才算数（快照的 final_evaluations）。
+            evaluation = (
+                (snapshot.final_evaluations or {}).get(log.log_id, "")
+                if snapshot
+                else ""
+            )
             items.append(
                 {
                     "item_id": log.log_id,

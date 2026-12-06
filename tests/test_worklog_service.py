@@ -17,6 +17,7 @@ from recordhub.internal.worklog import (
     WorkLog,
 )
 from recordhub.internal.worklog import query as query_module
+from recordhub.internal.worklog.final_evaluation import render_final_evaluation
 from recordhub.internal.worklog.policy import WorkLogPolicy
 from recordhub.internal.worklog.query import (
     DateRange,
@@ -295,6 +296,18 @@ class FakeQuerySnapshots:
         }
 
 
+class RecordingSnapshots(FakeQuerySnapshots):
+    """记录被请求过的窗口，用来钉住「只为有提交的日期取快照」。"""
+
+    def __init__(self, snapshots=None):
+        super().__init__(snapshots)
+        self.requested = []
+
+    def snapshots(self, start, end):
+        self.requested.append((start, end))
+        return super().snapshots(start, end)
+
+
 def query_organization():
     return Organization(
         persons=[
@@ -429,6 +442,8 @@ class WorkLogQueryServiceTests(unittest.TestCase):
         unit.status = UnitStatus.CONFIRMED
         unit.positive_final = "人工肯定"
         unit.improvement_final = "人工改进"
+        # 定稿链把评语写回快照的 final_evaluations，只有这一步之后才算「已定稿」。
+        snapshot.final_evaluations["L1"] = render_final_evaluation(snapshot, "L1")
         service = build_query_service(
             logs=[log],
             snapshots={YESTERDAY: snapshot},
@@ -447,6 +462,61 @@ class WorkLogQueryServiceTests(unittest.TestCase):
         self.assertEqual("2026-11-10", item["date"])
         self.assertEqual("final", item["status"])
         self.assertIn("人工肯定", item["evaluation"])
+
+    def test_pending_evaluation_unit_is_not_reported_as_final(self):
+        # 快照在、评价单元还没定稿：评语为空、状态是「已交未定稿」。
+        # 注意此时 render_final_evaluation 会吐出「评价生成失败」哨兵，不能拿它当评语。
+        organization = query_organization()
+        log = submitted_log("L-today", TODAY)
+        snapshot = SnapshotBuilder().build(
+            workflow_run_id="R-today",
+            target_date=TODAY,
+            organization=organization,
+            logs=[log],
+            now=datetime(2026, 11, 11, 8, tzinfo=timezone.utc),
+        )
+        unit = snapshot.evaluation_units[unit_key("L-today", "B1")]
+        self.assertEqual(UnitStatus.PENDING, unit.status)
+        service = build_query_service(
+            logs=[log],
+            snapshots={TODAY: snapshot},
+            organization=organization,
+        )
+        result = service.query(
+            QueryWorkLogs(
+                person_id="M1",
+                target=QueryTarget(type="person", name="基层一"),
+                range=DateRange(shortcut="today"),
+            )
+        )
+        self.assertEqual("OK", result["code"])
+        self.assertEqual(1, len(result["items"]))
+        item = result["items"][0]
+        self.assertEqual("submitted", item["status"])
+        self.assertEqual("", item["evaluation"])
+
+    def test_snapshots_are_only_fetched_for_days_with_submissions(self):
+        # 全量窗口不能逐日合成快照：只向快照源要真正有提交的那几天。
+        snapshots = RecordingSnapshots()
+        service = WorkLogQueryService(
+            clock=FixedClock(),
+            organization=StaticOrganization(query_organization()),
+            logs=FakeQueryLogs(
+                [
+                    submitted_log("L1", date(2026, 11, 9)),
+                    submitted_log("L2", date(2026, 11, 10)),
+                ]
+            ),
+            snapshots=snapshots,
+        )
+        service.query(QueryWorkLogs(person_id="M1", range=DateRange(shortcut="all")))
+        self.assertEqual(
+            [
+                (date(2026, 11, 9), date(2026, 11, 9)),
+                (date(2026, 11, 10), date(2026, 11, 10)),
+            ],
+            snapshots.requested,
+        )
 
     def test_out_of_scope_returns_resolver_code(self):
         service = build_query_service()
