@@ -27,7 +27,6 @@ from recordhub.external.persistence.mysql_workflow_migration import require_work
 from recordhub.external.scheduler.appointments import AppointmentJournal
 from recordhub.external.persistence.periodic import FilePeriodicAnalysisStateStore
 from recordhub.external.persistence.roster import FileRosterArchive
-from recordhub.external.persistence.submissions import FileAutomationReminderStore
 from recordhub.external.scheduler.apscheduler import SchedulerAdapter
 from recordhub.external.wecom.client import WeComAccount, WeComClient
 from recordhub.external.wecom.bot import BotAccount, WeComBotClient
@@ -268,7 +267,6 @@ def build_application(
     )
     submissions = WorkLogSubmissionService(
         clock=clock, organization=organization, inbox=submission_store, writer=None,
-        reminders=FileAutomationReminderStore(settings.state_dir),
         policy=_submission_policy(schedules),
     )
     stats_store = MySqlSubmissionStats(mysql_connection)

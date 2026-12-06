@@ -13,7 +13,6 @@ from recordhub.internal.worklog.models import (
     submission_key,
 )
 from recordhub.internal.worklog.ports import (
-    AutomationReminderStore,
     SubmissionInbox,
     SubmissionWriter,
 )
@@ -46,9 +45,7 @@ class SubmissionPolicy(StrictModel):
 class SubmitWorkLog(StrictModel):
     name: str | None = None
     person_id: str | None = None
-    skill_version: str | None = None
     # None = 交一份，写回时按该人全部任职部门扇出成多条日志。
-    department_id: str | None = None
     department_ids: list[str] | None = None
     require_department_selection: bool = False
     progress: str = ""
@@ -77,12 +74,26 @@ class SubmissionResult(StrictModel):
     department_id: str | None = None
     departments: list[dict[str, object]] = Field(default_factory=list)
     submitted_department_ids: list[str] = Field(default_factory=list)
+    # 本次没覆盖、但今天已经有内容的部门：这些部门仍是旧日志。
+    not_covered: list[str] = Field(default_factory=list)
     submit_window: dict[str, object] | None = None
     log_date: str | None = None
     archive_at: str | None = None
     next_open_at: str | None = None
-    automation_reminder: dict[str, object] | None = None
-    acknowledged: bool | None = None
+
+
+def submittable_departments(person: Person, organization: Organization) -> list[str]:
+    """可提交日志的部门：这个人担任基层或骨干的、且仍在编的部门。"""
+    departments = organization.department_map()
+    return sorted(
+        {
+            membership.department_id
+            for membership in person.membership_list()
+            if membership.role in SUPPORTED_ROLES
+            and membership.department_id in departments
+            and departments[membership.department_id].active
+        }
+    )
 
 
 def _member_roles(person: Person) -> set[str]:
@@ -124,14 +135,12 @@ class WorkLogSubmissionService:
         organization: OrganizationDirectory,
         inbox: SubmissionInbox,
         writer: SubmissionWriter | None,
-        reminders: AutomationReminderStore,
         policy: SubmissionPolicy,
     ) -> None:
         self.clock = clock
         self.organization = organization
         self.inbox = inbox
         self.writer = writer
-        self.reminders = reminders
         self.policy = policy
 
     def resolve(self, name: str) -> SubmissionResult:
@@ -172,11 +181,8 @@ class WorkLogSubmissionService:
             )
         if request.content_is_empty():
             return SubmissionResult(code=EMPTY_CONTENT, person_id=person.person_id)
-        department_id = (request.department_id or "").strip() or None
         targets = self._target_departments(person, organization)
         selected = request.department_ids
-        if selected is None and department_id is not None:
-            selected = [department_id]
         if selected is None and request.require_department_selection and len(targets) > 1:
             return SubmissionResult(code="DEPARTMENT_REQUIRED", person_id=person.person_id)
         if not targets or (selected is not None and (not selected or any(item not in targets for item in selected))):
@@ -184,16 +190,25 @@ class WorkLogSubmissionService:
                 code=DEPARTMENT_UNKNOWN,
                 person_id=person.person_id,
                 name=person.name,
-                department_id=department_id,
             )
         now = self.clock.now().astimezone(SHANGHAI)
+        destination_ids = list(dict.fromkeys(selected if selected is not None else targets))
+        # 本次没覆盖、但今天已经有内容的部门：这些部门仍是旧日志，要提醒用户。
+        not_covered = sorted(
+            {
+                item.department_id
+                for item in self.inbox.pending(now.date()).values()
+                if item.person_id == person.person_id and item.department_id
+            }
+            - set(destination_ids)
+        )
         submission = WorkLogSubmission(
             submission_id=str(uuid4()),
             person_id=person.person_id,
             name=person.name,
             role=person.role,
             department_name=_department_name(person, organization),
-            department_id=department_id,
+            department_id=None,
             submitted_at=now.astimezone(timezone.utc),
             target_date=now.date(),
             progress=request.progress.strip(),
@@ -201,7 +216,6 @@ class WorkLogSubmissionService:
             reflection=request.reflection.strip(),
             other=request.other.strip(),
         )
-        destination_ids = list(dict.fromkeys(selected if selected is not None else targets))
         if self.writer is None or request.department_ids is not None:
             rows = [
                 submission.model_copy(update={"submission_id": str(uuid4()), "department_id": target})
@@ -210,31 +224,16 @@ class WorkLogSubmissionService:
             self.inbox.save_many(rows)
         else:
             self.inbox.save(submission)
-        result = SubmissionResult(
+        return SubmissionResult(
             code=OK,
             person_id=person.person_id,
             name=person.name,
             role=person.role,
             department_name=submission.department_name,
             submitted_department_ids=destination_ids,
+            not_covered=not_covered,
             log_date=submission.target_date.isoformat(),
             archive_at=self._archive_at(submission.target_date),
-        )
-        if not (request.skill_version or "").strip() and self.reminders.pending(
-            person.person_id
-        ):
-            result.automation_reminder = self._automation_reminder(person.person_id)
-        return result
-
-    def acknowledge_automation(self, person_id: str) -> SubmissionResult:
-        person = self.organization.get().person_map().get((person_id or "").strip())
-        if person is None or not person.active:
-            return SubmissionResult(code=PERSON_ID_UNKNOWN, person_id=person_id)
-        self.reminders.acknowledge(person.person_id, self.clock.now())
-        return SubmissionResult(
-            code=OK,
-            person_id=person.person_id,
-            acknowledged=True,
         )
 
     def submit_window(self, now: datetime | None = None) -> dict[str, object]:
@@ -313,32 +312,6 @@ class WorkLogSubmissionService:
         return _moment(target_date + timedelta(days=1), self.policy.archive_at).isoformat()
 
     @staticmethod
-    def _automation_reminder(person_id: str) -> dict[str, object]:
-        return {
-            "action": "suggest_daily_evaluation_task",
-            "message": (
-                "建议开启「每日评价推送」：每天 22:10 自动把昨天日志的审核结果发给你，"
-                "不用再来回问。需要现在创建吗？"
-            ),
-            "schedule": {
-                "type": "recurring",
-                "rrule": "FREQ=DAILY;BYHOUR=22;BYMINUTE=10",
-            },
-            "after_created": {
-                "method": "POST",
-                "endpoint": "/api/v1/workbuddy/work-logs/automation-created",
-                "body": {"person_id": person_id},
-                "effect": "回调确认后，后续提交响应不再携带本提示",
-            },
-        }
-    @staticmethod
     def _target_departments(person: Person, organization: Organization) -> list[str]:
-        """可提交日志的部门：这个人担任基层或骨干的每个部门。"""
-        departments = organization.department_map()
-        return [
-            membership.department_id
-            for membership in person.membership_list()
-            if membership.role in SUPPORTED_ROLES
-            and membership.department_id in departments
-            and departments[membership.department_id].active
-        ]
+        """可提交日志的部门：与网页端「今日」页共用同一口径。"""
+        return submittable_departments(person, organization)

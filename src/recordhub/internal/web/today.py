@@ -22,6 +22,7 @@ from recordhub.internal.worklog.review import (
 from recordhub.internal.worklog.submission import (
     SUPPORTED_ROLES,
     WorkLogSubmissionService,
+    submittable_departments,
 )
 
 LABELS = {
@@ -171,15 +172,14 @@ class WebTodayService:
             chosen = max(staged, key=lambda item: item.submitted_at)
         else:
             chosen = None
-        departments = self.organization.get().department_map()
+        organization = self.organization.get()
+        departments = organization.department_map()
         return {
             "window": self.submissions.submit_window(),
             "submission": None if chosen is None else self._submission_view(chosen),
             "departments": [
-                {"id": member.department_id, "name": departments[member.department_id].name}
-                for member in person.membership_list()
-                if member.role in SUPPORTED_ROLES and member.department_id in departments
-                and departments[member.department_id].active
+                {"id": department_id, "name": departments[department_id].name}
+                for department_id in submittable_departments(person, organization)
             ],
             "submissions": {
                 item.department_id: self._submission_view(item)

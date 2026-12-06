@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 from typing import Callable, Protocol
 
 from recordhub.internal.organization import Organization
@@ -143,9 +143,3 @@ class SubmissionWriter(Protocol):
         submissions: dict[str, WorkLogSubmission],
         organization: Organization,
     ) -> SubmissionWriteResult: ...
-
-
-class AutomationReminderStore(Protocol):
-    def pending(self, person_id: str) -> bool: ...
-
-    def acknowledge(self, person_id: str, now: datetime) -> None: ...

@@ -328,15 +328,6 @@ def create_app(application: Any) -> FastAPI:
         return _business_result(application.submissions.submit(request))
 
     @app.post(
-        "/api/v1/workbuddy/work-logs/automation-created",
-        dependencies=[Depends(require_workbuddy)],
-    )
-    def automation_created(request: PreviousEvaluationRequest) -> dict[str, object]:
-        return _business_result(
-            application.submissions.acknowledge_automation(request.person_id)
-        )
-
-    @app.post(
         "/api/v1/workbuddy/work-logs/previous-evaluation",
         dependencies=[Depends(require_query)],
     )

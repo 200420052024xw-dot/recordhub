@@ -165,7 +165,6 @@ def build_submission_service(opens="00:00", closes="23:59"):
         organization=StaticOrganization(Organization(persons=[], departments=[])),
         inbox=None,
         writer=None,
-        reminders=None,
         policy=SubmissionPolicy(
             submit_opens_at=opens,
             submit_closes_at=closes,
