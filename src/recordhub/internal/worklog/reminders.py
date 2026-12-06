@@ -36,10 +36,12 @@ def _excerpt(text: str, limit: int = _EXCERPT_LIMIT) -> str:
 
 
 def _log_original(log: WorkLog) -> str:
-    """日志原文：快照里已带 full_log 就用；旧快照缺字段时按四段现拼。"""
-    if (log.full_log or "").strip():
-        return log.full_log
-    return WorkLog.compose(log.progress, log.difficulties, log.reflection, log.other)
+    """反馈消息里的原文浓缩：取第一个非空字段的一句话，最多 60 字。"""
+    for value in (log.progress, log.difficulties, log.reflection, log.other):
+        text = (value or "").strip()
+        if text:
+            return _excerpt(text, 60)
+    return "（未填写内容）"
 
 
 class Clock(Protocol):
@@ -261,7 +263,7 @@ class WorklogReminderService:
             if student is None:
                 continue
             body = "\n———\n".join(
-                f"日志原文：{_excerpt(_log_original(log))}\n\n{text}" for log, text in entries
+                f"日志原文：{_log_original(log)}\n\n{text}" for log, text in entries
             )
             message = f"【日志反馈】您 {date_cn(review_date)} 的工作日志评价：\n{body}"
             if len(message.encode("utf-8")) > _MAX_WECOM_BYTES:
