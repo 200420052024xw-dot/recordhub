@@ -686,39 +686,29 @@ class WorkLogReviewService:
                 entries = sorted(people[unit.person_id].name for unit in units)
                 expected, missing = scopes.get(evaluator_id, ([], []))
                 missing_names = [name.split("·")[-1] for name in missing]
-                missing_note = (
-                    f"\n未提交日志：{'、'.join(missing_names)}（请督促填写）" if missing_names else ""
-                )
                 scope = "骨干" if table_name == "human_evaluations" else "成员"
-                message = (
-                    f"{greeting(evaluator)}"
-                    f"请评价以下{scope} {date_cn(snapshot.target_date)} 的工作日志"
-                    f"（共 {len(units)} 条）：\n{'、'.join(entries)}"
-                    f"{missing_note}"
-                )
                 if channel == "minister":
                     # 部长看整个部门的提交盘面（独立晨报已撤销）。
                     department_id = (units[0].department_ids or [""])[0]
                     expected_ids, missing_ids = _department_submission(
                         snapshot, department_id, people
                     )
-                    stat = (
-                        f"应交 {len(expected_ids)} 人，实交 {len(expected_ids) - len(missing_ids)} 人"
-                        + (
-                            f"；未交：{'、'.join(people[pid].name for pid in missing_ids)}"
-                            if missing_ids
-                            else ""
-                        )
-                    )
+                    missing_display = [people[pid].name for pid in missing_ids]
                 else:
                     # 骨干只看自己名下基层的情况。
-                    stat = (
-                        f"应交 {len(expected)} 人，实交 {len(expected) - len(missing_names)} 人"
-                        + (f"；未交：{'、'.join(missing_names)}" if missing_names else "")
-                    )
-                message += f"\n\n{stat}"
+                    expected_ids = expected
+                    missing_display = missing_names
+                lines = [
+                    f"{greeting(evaluator)}请评价以下{scope} "
+                    f"{date_cn(snapshot.target_date)} 的工作日志：",
+                    "、".join(entries),
+                    f"应交 {len(expected_ids)} 人，实交 {len(expected_ids) - len(missing_display)} 人",
+                ]
+                if missing_display:
+                    lines.append(f"未交：{'、'.join(missing_display)}（请督促同学提交）")
                 if self.web_base_url:
-                    message += f"\n审批入口：{self.web_base_url}"
+                    lines.append(f"审批入口：{self.web_base_url}")
+                message = "\n".join(lines)
                 results.append(
                     self._send(
                         snapshot,
