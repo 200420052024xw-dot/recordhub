@@ -18,7 +18,6 @@ from recordhub.external.api.dto import (
     PendingReviewRequest,
     PersonCreateRequest,
     PersonUpdateRequest,
-    PreviousEvaluationRequest,
     QueryRequest,
     SubmitReviewRequest,
     SubmitWorkLogRequest,
@@ -327,30 +326,16 @@ def create_app(application: Any) -> FastAPI:
     def worklog_submit(request: SubmitWorkLogRequest) -> dict[str, object]:
         return _business_result(application.submissions.submit(request))
 
-    @app.post(
-        "/api/v1/workbuddy/work-logs/previous-evaluation",
-        dependencies=[Depends(require_query)],
-    )
-    def previous_evaluation(request: PreviousEvaluationRequest) -> dict[str, object]:
-        return _business_result(application.queries.previous_evaluation(request.person_id))
-
-    @app.post(
-        "/api/v1/workbuddy/queries/identity",
-        dependencies=[Depends(require_query)],
-    )
-    def query_identity(request: IdentityRequest) -> dict[str, object]:
-        return _business_result(application.queries.identity(request.name))
-
     @app.post("/api/v1/workbuddy/queries", dependencies=[Depends(require_query)])
     def query(request: QueryRequest) -> dict[str, object]:
         offset = _offset(request.cursor, settings.query_token)
+        if request.range is None:
+            raise HTTPException(status_code=400, detail="RANGE_INVALID")
         result = application.queries.query(
             QueryWorkLogs(
                 person_id=request.person_id,
-                mode=request.mode,
                 target=request.target,
                 range=request.range,
-                content=request.content,
                 offset=offset,
             )
         )

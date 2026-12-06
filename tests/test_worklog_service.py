@@ -5,14 +5,31 @@ import unittest
 from datetime import date, datetime, timezone
 
 from recordhub.external.persistence.file_state import FileStateStore
+from recordhub.internal.kernel import SHANGHAI
 from recordhub.internal.notification import DeliveryResult
 from recordhub.internal.organization import Department, Organization, Person
+from recordhub.internal.organization.access import QueryTarget
 from recordhub.internal.prompt import GenerationOutcome
-from recordhub.internal.worklog import CloudObject, LogPromptOutput, WorkLog
+from recordhub.internal.worklog import (
+    CloudObject,
+    LogPromptOutput,
+    UnitStatus,
+    WorkLog,
+)
+from recordhub.internal.worklog import query as query_module
 from recordhub.internal.worklog.policy import WorkLogPolicy
+from recordhub.internal.worklog.query import (
+    DateRange,
+    QueryWorkLogs,
+    WorkLogQueryService,
+)
 from recordhub.internal.worklog.service import WorkLogReviewService
+from recordhub.internal.worklog.snapshot import SnapshotBuilder
+from recordhub.internal.worklog.units import unit_key
 
 TARGET = date(2026, 11, 10)
+TODAY = date(2026, 11, 11)
+YESTERDAY = date(2026, 11, 10)
 
 
 class FixedClock:
@@ -248,6 +265,199 @@ class NotificationAddressTests(unittest.TestCase):
         self.assertTrue(
             any(key.endswith(":missing-wecom-userid") for key in snapshot.issues)
         )
+
+
+class FakeQueryLogs:
+    """按提交日过滤的日志仓库假件。"""
+
+    def __init__(self, logs):
+        self.logs = list(logs)
+        self.window = None
+
+    def logs_in_window(self, start, end, organization):
+        self.window = (start, end)
+        return [
+            log
+            for log in self.logs
+            if start <= log.submitted_at.astimezone(SHANGHAI).date() <= end
+        ], {}
+
+
+class FakeQuerySnapshots:
+    def __init__(self, snapshots=None):
+        self.by_day = dict(snapshots or {})
+
+    def snapshots(self, start, end):
+        return {
+            day: snapshot
+            for day, snapshot in self.by_day.items()
+            if start <= day <= end
+        }
+
+
+def query_organization():
+    return Organization(
+        persons=[
+            Person(
+                person_id="M1",
+                name="部长一",
+                role="部长",
+                department_id="D1",
+                wecom_account="corp-b",
+                wecom_userid="wm",
+            ),
+            Person(
+                person_id="B1",
+                name="骨干一",
+                role="骨干学生",
+                department_id="D1",
+                leader_id="M1",
+                wecom_userid="wb",
+            ),
+            Person(
+                person_id="J1",
+                name="基层一",
+                role="基层学生",
+                department_id="D1",
+                leader_id="B1",
+            ),
+            Person(
+                person_id="M2",
+                name="部长二",
+                role="部长",
+                department_id="D2",
+            ),
+            Person(
+                person_id="B2",
+                name="骨干二",
+                role="骨干学生",
+                department_id="D2",
+                leader_id="M2",
+            ),
+            Person(
+                person_id="J2",
+                name="基层二",
+                role="基层学生",
+                department_id="D2",
+                leader_id="B2",
+            ),
+        ],
+        departments=[
+            Department(department_id="D1", name="部门一", minister_id="M1"),
+            Department(department_id="D2", name="部门二", minister_id="M2"),
+        ],
+    )
+
+
+def build_query_service(*, logs=(), snapshots=None, organization=None):
+    return WorkLogQueryService(
+        clock=FixedClock(),
+        organization=StaticOrganization(organization or query_organization()),
+        logs=FakeQueryLogs(logs),
+        snapshots=FakeQuerySnapshots(snapshots),
+    )
+
+
+def submitted_log(log_id, day, person_id="J1"):
+    return WorkLog(
+        log_id=log_id,
+        submitted_at=datetime(day.year, day.month, day.day, 4, tzinfo=timezone.utc),
+        person_id=person_id,
+        progress="进展",
+        difficulties="困难",
+        reflection="反思",
+    )
+
+
+class WorkLogQueryServiceTests(unittest.TestCase):
+    def test_range_beyond_31_days_is_allowed(self):
+        service = build_query_service()
+        result = service.query(
+            QueryWorkLogs(
+                person_id="M1",
+                range=DateRange(from_=date(2026, 9, 12), to=TODAY),
+            )
+        )
+        self.assertEqual("OK", result["code"])
+        self.assertEqual({"from": "2026-09-12", "to": "2026-11-11"}, result["range"])
+
+    def test_shortcut_all_covers_history(self):
+        service = build_query_service()
+        result = service.query(
+            QueryWorkLogs(person_id="M1", range=DateRange(shortcut="all"))
+        )
+        self.assertEqual("OK", result["code"])
+        self.assertEqual({"from": "2000-01-01", "to": "2026-11-11"}, result["range"])
+        self.assertEqual(date(2000, 1, 1), query_module.ALL_TIME_START)
+
+    def test_unknown_shortcut_is_range_invalid(self):
+        service = build_query_service()
+        result = service.query(
+            QueryWorkLogs(person_id="M1", range=DateRange(shortcut="tomorrow"))
+        )
+        self.assertEqual("RANGE_INVALID", result["code"])
+
+    def test_today_submission_listed_as_submitted(self):
+        service = build_query_service(logs=[submitted_log("L-today", TODAY)])
+        result = service.query(
+            QueryWorkLogs(
+                person_id="M1",
+                target=QueryTarget(type="person", name="基层一"),
+                range=DateRange(shortcut="today"),
+            )
+        )
+        self.assertEqual("OK", result["code"])
+        self.assertEqual(1, len(result["items"]))
+        item = result["items"][0]
+        self.assertEqual("L-today", item["item_id"])
+        self.assertEqual("2026-11-11", item["date"])
+        self.assertEqual("submitted", item["status"])
+        self.assertEqual("", item["evaluation"])
+
+    def test_finalized_log_has_evaluation_and_status_final(self):
+        organization = query_organization()
+        log = submitted_log("L1", YESTERDAY)
+        snapshot = SnapshotBuilder().build(
+            workflow_run_id="R1",
+            target_date=YESTERDAY,
+            organization=organization,
+            logs=[log],
+            now=datetime(2026, 11, 10, 8, tzinfo=timezone.utc),
+        )
+        unit = snapshot.evaluation_units[unit_key("L1", "B1")]
+        unit.source = "HUMAN"
+        unit.status = UnitStatus.CONFIRMED
+        unit.positive_final = "人工肯定"
+        unit.improvement_final = "人工改进"
+        service = build_query_service(
+            logs=[log],
+            snapshots={YESTERDAY: snapshot},
+            organization=organization,
+        )
+        result = service.query(
+            QueryWorkLogs(
+                person_id="M1",
+                target=QueryTarget(type="person", name="基层一"),
+                range=DateRange(shortcut="yesterday"),
+            )
+        )
+        self.assertEqual("OK", result["code"])
+        self.assertEqual(1, len(result["items"]))
+        item = result["items"][0]
+        self.assertEqual("2026-11-10", item["date"])
+        self.assertEqual("final", item["status"])
+        self.assertIn("人工肯定", item["evaluation"])
+
+    def test_out_of_scope_returns_resolver_code(self):
+        service = build_query_service()
+        result = service.query(
+            QueryWorkLogs(
+                person_id="J1",
+                target=QueryTarget(type="department", name="部门二"),
+                range=DateRange(shortcut="all"),
+            )
+        )
+        self.assertEqual("OUT_OF_SCOPE", result["code"])
 
 
 if __name__ == "__main__":
