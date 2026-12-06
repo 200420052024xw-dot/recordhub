@@ -55,6 +55,7 @@ from recordhub.internal.worklog.rules import (
     review_day_datetime,
     timestamp_text,
 )
+from recordhub.internal.organization.rules import ROLE_BACKBONE, ROLE_BASIC
 from recordhub.internal.worklog.snapshot import SnapshotBuilder
 from recordhub.internal.worklog.units import evaluation_table_for
 
@@ -695,12 +696,27 @@ class WorkLogReviewService:
                     f"（共 {len(units)} 条）：\n{'、'.join(entries)}"
                     f"{missing_note}"
                 )
-                if channel == "minister" and expected:
-                    # 部长版并入晨报统计（独立晨报已撤销，2026-12-06）。
-                    message += (
-                        f"\n\n应交 {len(expected)} 人，实交 {len(expected) - len(missing_names)} 人"
+                if channel == "minister":
+                    # 部长看整个部门的提交盘面（独立晨报已撤销）。
+                    department_id = (units[0].department_ids or [""])[0]
+                    expected_ids, missing_ids = _department_submission(
+                        snapshot, department_id, people
+                    )
+                    stat = (
+                        f"应交 {len(expected_ids)} 人，实交 {len(expected_ids) - len(missing_ids)} 人"
+                        + (
+                            f"；未交：{'、'.join(people[pid].name for pid in missing_ids)}"
+                            if missing_ids
+                            else ""
+                        )
+                    )
+                else:
+                    # 骨干只看自己名下基层的情况。
+                    stat = (
+                        f"应交 {len(expected)} 人，实交 {len(expected) - len(missing_names)} 人"
                         + (f"；未交：{'、'.join(missing_names)}" if missing_names else "")
                     )
+                message += f"\n\n{stat}"
                 if self.web_base_url:
                     message += f"\n审批入口：{self.web_base_url}"
                 results.append(
