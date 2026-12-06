@@ -693,13 +693,7 @@ class WorkLogReviewService:
                     expected_ids, missing_ids = _department_submission(
                         snapshot, department_id, people
                     )
-                    dept_name = (
-                        departments[department_id].name
-                        if department_id in departments
-                        else department_id
-                    )
                     backbone_groups: dict[str, list[str]] = defaultdict(list)
-                    backbone_self: list[str] = []
                     unassigned: list[str] = []
                     for pid in missing_ids:
                         person = people[pid]
@@ -710,41 +704,56 @@ class WorkLogReviewService:
                         leader = membership.leader_id if membership else None
                         if leader:
                             backbone_groups[leader].append(pid)
-                        elif any(
-                            m.department_id == department_id and m.role == ROLE_BACKBONE
-                            for m in person.membership_list()
-                        ):
-                            backbone_self.append(pid)
                         else:
                             unassigned.append(pid)
-                else:
-                    # 骨干只看自己名下基层的情况。
-                    expected_ids = expected
-                    missing_ids = missing_names
-                lines = [
-                    f"请评价{scope} "
-                    f"{date_cn(snapshot.target_date)} 的工作日志：",
-                    f"应交 {len(expected_ids)} 人，实交 {len(expected_ids) - len(missing_ids)} 人",
-                ]
-                if channel == "minister":
-                    lines.append("未交：")
+                    submitted_count = len(expected_ids) - len(missing_ids)
+                    rate = f"{submitted_count / len(expected_ids) * 100:.1f}%".rstrip("0").rstrip(".") if expected_ids else "0%"
+                    pending_reviewers = sorted(people[u.person_id].name for u in units)
+                    lines = [
+                        f"📋 部门日志日报｜{date_cn(snapshot.target_date)}",
+                        f"{greeting(evaluator)}以下为昨日部门日志提交情况。",
+                        f"应交 {len(expected_ids)} 人｜实交 {submitted_count} 人",
+                        f"未交 {len(missing_ids)} 人｜提交率 {rate}",
+                        f"【待评价骨干 · {len(units)}人】",
+                        *(pending_reviewers or ["暂无"]),
+                        f"【未提交人员 · {len(missing_ids)}人】",
+                    ]
                     for leader_id in sorted(backbone_groups):
                         junior_names = "、".join(
                             people[pid].name for pid in backbone_groups[leader_id]
                         )
-                        lines.append(f"· {people[leader_id].name}骨干：{junior_names}")
-                    if backbone_self:
                         lines.append(
-                            "· 骨干本人未交："
-                            + "、".join(people[pid].name for pid in backbone_self)
+                            f"{people[leader_id].name}组（{len(backbone_groups[leader_id])}人）：{junior_names}"
                         )
                     if unassigned:
                         lines.append(
-                            "· 未分配骨干："
-                            + f"{dept_name}的" + "、".join(people[pid].name for pid in unassigned)
+                            f"未分配骨干（{len(unassigned)}人）："
+                            + "、".join(people[pid].name for pid in unassigned)
                         )
-                elif missing_ids:
-                    lines.append(f"未交：{'、'.join(missing_ids)}（请督促同学提交）")
+                    lines.append("请完成日志评价，并督促未交人员。")
+                else:
+                    # 骨干只看自己名下基层的情况。
+                    expected_ids = expected
+                    missing_ids = missing_names
+                    submitted_ids = [name for name in expected if name.split("·")[-1] not in missing_ids]
+                    submitted_count = len(submitted_ids)
+                    rate = f"{submitted_count / len(expected_ids) * 100:.1f}%".rstrip("0").rstrip(".") if expected_ids else "0%"
+                    pending_logs = sorted(submitted_ids)
+                    lines = [
+                        f"📋 小组日志日报｜{date_cn(snapshot.target_date)}",
+                        f"{greeting(evaluator)}以下为昨日小组日志提交情况。",
+                        f"应交 {len(expected_ids)} 人｜实交 {submitted_count} 人",
+                        f"未交 {len(missing_ids)} 人｜提交率 {rate}",
+                        "【待评价日志】",
+                        *(pending_logs or ["暂无"]),
+                        f"【未提交人员 · {len(missing_ids)}人】",
+                    ]
+                    if missing_ids:
+                        lines.append("、".join(missing_ids))
+                if channel == "minister":
+                    lines.append("请完成日志评价，并督促未交人员。")
+                else:
+                    lines.append("请督促上述同学提交日志。")
                 if self.web_base_url:
                     lines.append(f"审批入口：{self.web_base_url}")
                 message = "\n".join(lines)

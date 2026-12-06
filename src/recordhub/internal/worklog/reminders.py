@@ -18,7 +18,7 @@ from recordhub.internal.notification import (
 )
 from recordhub.internal.organization import Person
 from recordhub.internal.worklog.models import DailySnapshot, UnitStatus, WorkLog
-from recordhub.internal.worklog.rules import date_cn
+from recordhub.internal.worklog.rules import date_cn, greeting
 from recordhub.internal.worklog.submission import submittable_departments
 
 # 企微文本消息上限 2048 字节（UTF-8）；日志原文在消息里限长，整体超限时撤掉原文保评价。
@@ -127,12 +127,15 @@ class WorklogReminderService:
         results = []
         for person, absent in missing:
             if kind == "t2300":
-                message = (
-                    f"【最后提醒】您 {date_cn(target_date)} 的工作日志仍未提交，"
-                    "距 23:59 截止已不足 1 小时！"
-                )
+                lines = [
+                    f"⚠️ 日志提交最后提醒｜{date_cn(target_date)}",
+                    "您的今日工作日志仍未提交，距离截止已不足1小时，请尽快完成。",
+                ]
             else:
-                message = f"【日志提醒】您 {date_cn(target_date)} 的工作日志还未提交，请尽快填写。"
+                lines = [
+                    f"📝 日志提交提醒｜{date_cn(target_date)}",
+                    "您的今日工作日志尚未提交。",
+                ]
             expected = set(submittable_departments(person, organization))
             if len(expected) > 1:
                 # 跨部门的人才有「哪个部门没交」的概念；单部门只提醒一次就够。
@@ -140,10 +143,11 @@ class WorklogReminderService:
                     departments[department_id].name if department_id in departments else department_id
                     for department_id in absent
                 ]
-                message += f"\n未交部门：{'、'.join(names)}"
+                lines.append(f"未交部门：{'、'.join(names)}")
+            lines.append("截止时间：今晚 23:59")
             if self.web_base_url:
-                message += f"\n填写入口：{self.web_base_url}"
-            message += "\n今晚 23:59 截止。"
+                lines.append(f"填写入口：{self.web_base_url}")
+            message = "\n".join(lines)
             results.append(
                 self._send(f"{target_date}:REMIND:{person.person_id}:{kind}", person.notify_target(),
                            message, "reminder", target_date, context)
@@ -173,17 +177,21 @@ class WorklogReminderService:
             if evaluator is None:
                 continue
             if final:
-                message = (
-                    f"【最后提醒】距审批截止（22:30）仅剩 10 分钟，"
-                    f"您还有 {len(units)} 条评价未提交！"
-                )
+                lines = [
+                    f"⚠️ 日志审批最后提醒｜{date_cn(review_date)}",
+                    f"剩余待审批：{len(units)} 条",
+                    "剩余时间：10 分钟",
+                    "请于今晚 22:30 前完成审批。",
+                ]
             else:
-                message = (
-                    f"今日评价审批还剩 {len(units)} 条未完成，"
-                    "22:30 截止。"
-                )
+                lines = [
+                    f"🔔 日志审批提醒｜{date_cn(review_date)}",
+                    f"{greeting(evaluator)}您还有 {len(units)} 条日志评价待审批。",
+                    "截止时间：今晚 22:30",
+                ]
             if self.web_base_url:
-                message += f"\n审批入口：{self.web_base_url}"
+                lines.append(f"审批入口：{self.web_base_url}")
+            message = "\n".join(lines)
             slot = "final" if final else "early"
             results.append(
                 self._send(f"{review_date}:MINISTER_REMIND:{evaluator_id}:{slot}",

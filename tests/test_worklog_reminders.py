@@ -154,7 +154,7 @@ class RemindUnsubmittedTests(unittest.TestCase):
         self.assertNotIn("m1user", notified)
         self.assertNotIn("m2user", notified)
         content = {request.receive_id: request.message for request in notifications.requests}
-        self.assertIn("还未提交", content["s2user"])
+        self.assertIn("尚未提交", content["s2user"])
         self.assertIn("填写入口：https://w.jxselab.com/recordhub", content["s2user"])
         self.assertEqual("t2200", result["kind"])
         self.assertEqual(3, result["missing"])  # B1/S2/S3 未交（部长不算应交）
@@ -186,7 +186,7 @@ class RemindUnsubmittedTests(unittest.TestCase):
         message = sent[0].message
         self.assertIn("未交部门：D2部门", message)
         self.assertNotIn("未交部门：D1部门", message)
-        self.assertLess(message.index("未交部门"), message.index("今晚 23:59 截止"))
+        self.assertLess(message.index("未交部门"), message.index("截止时间：今晚 23:59"))
         self.assertEqual(2, result["missing"])  # X1 缺 D2、S1 缺 D1（按人计）
 
     def test_single_department_submitter_not_reminded(self):
@@ -231,7 +231,7 @@ class MinisterRemindTests(unittest.TestCase):
         notified = {r.receive_id for r in notifications.requests}
         self.assertEqual({"m1user", "m2user"}, notified)
         m1_message = next(r.message for r in notifications.requests if r.receive_id == "m1user")
-        self.assertIn("还剩 1 条未完成", m1_message)
+        self.assertIn("您还有 1 条日志评价待审批", m1_message)
         self.assertFalse(result["final"])
 
     def test_final_round_warns_about_ten_minutes(self):
@@ -241,7 +241,7 @@ class MinisterRemindTests(unittest.TestCase):
                                 snapshots=FakeSnapshots(snapshot))
         service.minister_remind(REVIEW_DAY, final=True)
         message = notifications.requests[0].message
-        self.assertIn("仅剩 10 分钟", message)
+        self.assertIn("剩余时间：10 分钟", message)
 
 
 class StudentFeedbackTests(unittest.TestCase):
