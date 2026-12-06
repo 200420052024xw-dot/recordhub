@@ -15,6 +15,29 @@ def mobile_tail(mobile: str | None, length: int = 4) -> str:
     return digits[-length:] if len(digits) >= length else ""
 
 
+def identify(
+    organization: OrganizationDirectory, name: str, code: str
+) -> tuple[str, Person | None]:
+    """按姓名和手机号后四位认定一个人。
+
+    返回 ("OK", person) / ("NO_PERSON", None) / ("IDENTITY_CONFLICT", None)。
+    认不准就说认不准：宁可冲突，也不猜是谁。
+    """
+    wanted_name = (name or "").strip()
+    wanted_code = (code or "").strip()
+    if not wanted_name or not wanted_code:
+        return ("IDENTITY_CONFLICT", None)
+    candidates = organization.get().persons_named(wanted_name)
+    if not candidates:
+        return ("NO_PERSON", None)
+    matches = [
+        person for person in candidates if mobile_tail(person.mobile) == wanted_code
+    ]
+    if len(matches) == 1:
+        return ("OK", matches[0])
+    return ("IDENTITY_CONFLICT", None)
+
+
 class WebSignIn:
     """按姓名和手机号后四位认出一个人。
 
