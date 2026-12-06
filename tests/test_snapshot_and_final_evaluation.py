@@ -95,7 +95,7 @@ class FinalEvaluationTests(unittest.TestCase):
             unit.status = UnitStatus.WAITING_CONFIRMATION
         text = render_final_evaluation(snap, "L1")
         self.assertEqual(text.count("AI肯定"), 1)
-        self.assertEqual(text.count("（AI未确认）"), 1)
+        self.assertEqual(text.count("注：本条评价由 AI 生成，无上级确认"), 1)
 
     def test_single_human_unit_has_no_ai_mark(self):
         snap = make_snapshot()
@@ -106,7 +106,7 @@ class FinalEvaluationTests(unittest.TestCase):
         human.improvement_final = "人工改进"
         text = render_final_evaluation(snap, "L1")
         self.assertIn("人工肯定", text)
-        self.assertNotIn("（AI未确认）", text)
+        self.assertNotIn("注：本条评价由 AI 生成，无上级确认", text)
 
     def test_legacy_two_units_still_merge(self):
         snap = make_snapshot()
@@ -126,7 +126,7 @@ class FinalEvaluationTests(unittest.TestCase):
         text = render_final_evaluation(snap, "L1")
         self.assertIn("人工肯定", text)
         self.assertIn("AI肯定", text)
-        self.assertEqual(text.count("（AI未确认）"), 1)
+        self.assertEqual(text.count("注：本条评价由 AI 生成，无上级确认"), 1)
 
     def test_ai_failure(self):
         snap = make_snapshot()

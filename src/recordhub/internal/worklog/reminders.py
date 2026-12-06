@@ -17,12 +17,22 @@ from recordhub.internal.notification import (
     NotificationRequest,
 )
 from recordhub.internal.organization import Person
-from recordhub.internal.worklog.models import DailySnapshot, UnitStatus
+from recordhub.internal.worklog.models import DailySnapshot, UnitStatus, WorkLog
 from recordhub.internal.worklog.rules import date_cn, greeting
 from recordhub.internal.worklog.submission import submittable_departments
 from recordhub.internal.worklog.units import evaluation_table_for
 
 MINISTER_TABLE = "human_evaluations"
+# 企微文本消息上限 2048 字节（UTF-8）；日志原文在消息里限长，整体超限时撤掉原文保评价。
+_EXCERPT_LIMIT = 260
+_MAX_WECOM_BYTES = 1900
+
+
+def _excerpt(text: str, limit: int = _EXCERPT_LIMIT) -> str:
+    cleaned = (text or "").strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[:limit].rstrip() + "……（原文过长，已截断）"
 
 
 class Clock(Protocol):
@@ -224,7 +234,7 @@ class WorklogReminderService:
     # ------------------------------------------------------------- 学生反馈
 
     def student_feedback(self, review_date: date) -> dict[str, object]:
-        """22:45（定稿后）：给学生推送昨日日志的最终评价。"""
+        """22:45（定稿后）：给学生推送昨日日志的最终评价（含日志原文）。"""
         snapshot = self.snapshots.load_snapshot(review_date)
         if snapshot is None:
             return {"workflow": "worklog", "action": "student_feedback",
@@ -232,23 +242,31 @@ class WorklogReminderService:
                     "messages": []}
         organization = snapshot.organization
         people = organization.person_map()
-        by_person: dict[str, list[str]] = defaultdict(list)
+        by_person: dict[str, list[tuple[WorkLog, str]]] = defaultdict(list)
         for log in snapshot.logs:
             text = snapshot.final_evaluations.get(log.log_id)
             if text:
-                by_person[log.person_id].append(text)
+                by_person[log.person_id].append((log, text))
         context = DeliveryContext(mode=DeliveryMode.AUTOMATIC, target_date=review_date)
         results = []
-        for person_id, texts in sorted(by_person.items()):
+        for person_id, entries in sorted(by_person.items()):
             student = people.get(person_id)
             if student is None:
                 continue
-            message = (
-                f"【日志反馈】您 {date_cn(review_date)} 的工作日志评价已出：\n"
-                + "\n---\n".join(texts)
+            body = "\n———\n".join(
+                f"日志原文：{_excerpt(log.full_log)}\n\n{text}" for log, text in entries
             )
+            message = f"【日志反馈】您 {date_cn(review_date)} 的工作日志评价：\n{body}"
             if self.web_base_url:
                 message += f"\n详情：{self.web_base_url}"
+            if len(message.encode("utf-8")) > _MAX_WECOM_BYTES:
+                # 企微文本上限 2048 字节：超限时撤掉原文，保住评价本身。
+                body = "\n———\n".join(
+                    f"日志原文：（较长，请见网页）\n\n{text}" for log, text in entries
+                )
+                message = f"【日志反馈】您 {date_cn(review_date)} 的工作日志评价：\n{body}"
+                if self.web_base_url:
+                    message += f"\n详情：{self.web_base_url}"
             results.append(
                 self._send(f"{review_date}:FEEDBACK:{person_id}", student.notify_target(),
                            message, "report", review_date, context)
