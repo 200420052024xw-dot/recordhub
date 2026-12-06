@@ -28,11 +28,13 @@ RecordHub 通过网页录入日志和审核结果，定时生成 AI 评语、阶
 
 ### WorkBuddy
 
-- **提交**：按姓名或人员编号识别身份，在配置窗口内直接保存正式日志。旧接口的合并提交行为继续覆盖全部可提交部门。
-- **查询**：按人员、骨干小组或部门查询日志、最终评价和阶段产出。
-- **反馈**：查询人员最近一次最终评价。
-- **批改**：查看并提交日志、阶段或月度待确认内容。
-- **自动任务确认**：记录是否已创建每日评价推送任务。
+对话入口（前缀 `/api/v1`）只有五个接口，共用一个 Token；每个请求都带姓名和手机号后四位，服务端按这两项认定同一个人。
+
+- **认人**：`POST /workbuddy/verify` 返回这个人可提交的部门、能否批改、能否查询及可见范围，以及提交窗口和批改窗口的当前状态。
+- **提交**：`POST /workbuddy/work-logs` 按部门逐条落库；响应给出本次写入了哪些部门（`submitted_department_ids`），以及今天已有内容、本次没覆盖的部门（`not_covered`）。
+- **待批**：`POST /workbuddy/reviews/pending` 只列日志评价，窗口外也返回列表。
+- **批改**：`POST /workbuddy/reviews` 提交「确认无误」或改写内容，直接写库。
+- **查日志**：`POST /workbuddy/logs` 查本人或权限范围内的下级日志；范围用快捷枚举或起止日期表示，不限天数，按 50 条一页用明文 `offset` 翻页。
 
 ### 网页端
 
@@ -46,6 +48,7 @@ RecordHub 通过网页录入日志和审核结果，定时生成 AI 评语、阶
 ### 运维
 
 - APScheduler 每日生成 `AppointmentPlan`，MySQL 预约簿派发到期任务并记录重试。
+- 未交日志的提醒按「人 × 部门」判定：应交部门是有基层或骨干任职且在编的部门；跨部门的人只交了一个部门，仍会被提醒其余部门。部长没有可提交任职，不收日志提醒。
 - JSONL 日志按日期、文件大小、目录容量和保留天数清理。
 - 工作流执行状态和当日组织名册保存在本地，用于恢复任务与重建历史分析材料。
 
@@ -59,7 +62,7 @@ RecordHub 通过网页录入日志和审核结果，定时生成 AI 评语、阶
 | 环境配置 | `src/recordhub/composition/settings.py` |
 | 日程配置 | `src/recordhub/composition/schedules.py` |
 | 依赖组装、后台生命周期 | `src/recordhub/composition/runtime.py` |
-| HTTP 路由、Token、错误映射 | `src/recordhub/external/api/app.py` |
+| HTTP 路由、Token、错误映射 | `src/recordhub/external/api/app.py`、`src/recordhub/external/api/ops_auth.py` |
 | 网页端路由、会话 cookie、静态资源 | `src/recordhub/external/web/` |
 | 网页端登录与今日待办 | `src/recordhub/internal/web/` |
 | CLI 参数和命令分发 | `src/recordhub/external/cli/commands.py` |
@@ -98,7 +101,7 @@ Copy-Item .env.example .env
 | `RECORDHUB_STATE_DIR` | 本地状态目录；可选，默认 `data/state-v2` |
 | `RECORDHUB_MYSQL_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_DATABASE` | 组织与工作流数据库 |
 
-按需配置管理员、WorkBuddy、查询和批改 Token；网页端另需 `RECORDHUB_WEB_SESSION_SECRET` 作为会话 cookie 的签名密钥。完整变量说明见 `.env.example`。
+按需配置 `RECORDHUB_ADMIN_TOKEN`、`RECORDHUB_WORKBUDDY_TOKEN` 和 `RECORDHUB_OPS_TOKEN` + `RECORDHUB_OPS_PASSWORD`；网页端另需 `RECORDHUB_WEB_SESSION_SECRET` 作为会话 cookie 的签名密钥。完整变量说明见 `.env.example`。
 
 配置文件：
 
@@ -131,6 +134,8 @@ recordhub database init
 
 当前启用的分析类型为 `stage` 和 `monthly`。
 
+提交已直写 MySQL，`recordhub workbuddy flush` 没有待刷内容，仅保留兼容。
+
 首次启动 MySQL 工作流前，使用 `recordhub database init` 初始化表。升级旧日志暂存表时会核查每条记录的人员和部门引用。遇到缺少所属部门或无效编号的暂存记录，先按原提交范围核对，保留原记录。既有组织编号直接沿用。
 
 ## 组织架构存储
@@ -160,7 +165,7 @@ recordhub database init              # 建表，可重复执行
 
 ## HTTP API
 
-管理、WorkBuddy 路由定义在 `src/recordhub/external/api/app.py`，网页端路由在 `src/recordhub/external/web/routes.py`，前缀都是 `/api/v1`。
+管理、运维和 WorkBuddy 路由定义在 `src/recordhub/external/api/app.py`，网页端路由在 `src/recordhub/external/web/routes.py`，前缀都是 `/api/v1`。
 
 | 路由组 | 路由 |
 | --- | --- |
@@ -170,12 +175,21 @@ recordhub database init              # 建表，可重复执行
 | 通知 | `POST /admin/notifications/send`、`GET /admin/notifications/{date}` |
 | 组织 | `GET/POST /admin/organization/persons`、`PUT/DELETE /admin/organization/persons/{person_id}`、`POST /admin/organization/refresh` |
 | 周期分析 | `POST /admin/analysis/{kind}/{date}`、`POST /admin/analysis/runs/{run_id}/resume`、`GET /admin/analysis/runs/{run_id}`、`POST /admin/analysis/retry` |
-| 日志提交 | `POST /workbuddy/work-logs/identity`、`POST /workbuddy/work-logs`、`POST /workbuddy/work-logs/automation-created` |
-| 查询 | `POST /workbuddy/work-logs/previous-evaluation`、`POST /workbuddy/queries/identity`、`POST /workbuddy/queries` |
-| 批改 | `POST /workbuddy/reviews/pending`、`POST /workbuddy/reviews` |
+| 运维每日流程 | `POST /ops/worklogs/{date}/run`、`POST /ops/worklogs/{date}/resume`、`POST /ops/worklogs/{date}/statistics`、`POST /ops/worklogs/{date}/finalize`、`POST /ops/worklogs/{date}/final-evaluations` |
+| 运维批改合并与问题 | `POST /ops/worklogs/{date}/reviews/merge`、`GET /ops/worklogs/{date}/issues` |
+| 运维通知 | `POST /ops/notifications/send`、`GET /ops/notifications/{date}` |
+| 运维组织 | `GET/POST /ops/organization/persons`、`PUT/DELETE /ops/organization/persons/{person_id}`、`POST /ops/organization/refresh` |
+| 运维周期分析 | `POST /ops/analysis/{kind}/{date}`、`POST /ops/analysis/runs/{run_id}/resume`、`GET /ops/analysis/runs/{run_id}`、`POST /ops/analysis/retry` |
+| WorkBuddy 认人 | `POST /workbuddy/verify` |
+| WorkBuddy 提交 | `POST /workbuddy/work-logs` |
+| WorkBuddy 待批 | `POST /workbuddy/reviews/pending` |
+| WorkBuddy 批改 | `POST /workbuddy/reviews` |
+| WorkBuddy 查日志 | `POST /workbuddy/logs` |
 | 网页端 | `POST /web/session`、`DELETE /web/session`、`GET /web/today`、`POST /web/work-logs`、`POST /web/reviews` |
 
-管理员路由使用 `RECORDHUB_ADMIN_TOKEN`；日志提交、查询、批改分别使用 `RECORDHUB_WORKBUDDY_TOKEN`、`RECORDHUB_QUERY_TOKEN`、`RECORDHUB_REVIEW_TOKEN`。
+`/ops/*` 与 `/admin/*` 一一对应，处理逻辑相同，只是鉴权换成双因子；`/admin/*` 保留给脚本和 curl。
+
+管理员路由使用 `RECORDHUB_ADMIN_TOKEN`；WorkBuddy 五个路由共用 `RECORDHUB_WORKBUDDY_TOKEN`；运维路由需要两道凭据：`Authorization: Bearer <RECORDHUB_OPS_TOKEN>` 和请求头 `X-Ops-Password`（`RECORDHUB_OPS_PASSWORD`）。运维密码连续输错 5 次锁 10 分钟，锁只存在进程内，重启即清零。
 
 网页端路由不收 Token：登录者从签名 cookie 认出，`person_id` 一律取自 cookie，不接受请求体或查询参数。前端页面在 `/`，静态资源在 `/static/*`。
 
@@ -192,12 +206,13 @@ recordhub database init              # 建表，可重复执行
 | `periodic_analysis/<run_id>.json` | 周期任务状态 |
 | `periodic_activation.json` | 周期分析首次启用日期 |
 | `rosters/<date>.json` | 历史组织名册 |
-| `workbuddy/submissions/`、`automation.json` | 提交暂存和自动任务确认 |
 | `reviews/<kind>/<reviewer>.json` | 待合并批改 |
 | `appointments.sqlite3` | 调度预约和重试状态 |
 | `admin_alerts.sqlite3` | 管理员事故、分析和投递台账 |
 
 建议新部署使用新的空目录。状态存储不会迁移旧数据；检测到 `workflow1/`、`workflow2/` 等旧标记或不支持的 schema 时会拒绝启动，不会自动删除。
+
+日志提交直接写入 MySQL 的 `worklog_submission` 表，状态目录不再保留提交暂存。
 
 运行日志位于 `RECORDHUB_LOG_DIR`，默认 `logs/`。
 

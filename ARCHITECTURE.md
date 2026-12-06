@@ -55,7 +55,7 @@ external -> composition
 
 - `api/`：FastAPI 路由、DTO、Token 和错误映射。
 - `cli/`：参数解析、命令分发和 JSON 输出。
-- `persistence/`：MySQL 组织与工作流存储、原子 JSON 状态、缓存、名册、提交和批改暂存。
+- `persistence/`：MySQL 组织与工作流存储、原子 JSON 状态、缓存、名册和批改暂存；日志提交直写 MySQL，不再经本地暂存文件。
 - `llm/`：DeepSeek 传输、提示词执行和结构化输出校验。
 - `scheduler/`：APScheduler、SQLite 预约簿和重试派发。
 - `observability/`：JSONL 日志、诊断、事故聚合和管理员告警。
@@ -96,7 +96,7 @@ external -> composition
 | 周期报告文本 | `internal/periodic_analysis/reporting.py` |
 | 日志/审核/分析落表 | `external/persistence/mysql_submissions.py`、`mysql_worklog_reviews.py`、`mysql_analysis.py` |
 | 表结构 SQL | `external/persistence/organization_schema.sql`、`workflow_schema.sql` |
-| HTTP 契约 | `external/api/app.py`、`dto.py` |
+| HTTP 契约 | `external/api/app.py`、`dto.py`、`ops_auth.py` |
 | CLI 契约 | `external/cli/commands.py` |
 | 状态文件 | `external/persistence/file_state.py` 及同目录适配器 |
 | 调度持久化 | `external/scheduler/appointments.py` |
@@ -109,7 +109,7 @@ external -> composition
 | 端口文件 | 覆盖能力 |
 | --- | --- |
 | `internal/organization/ports.py` | 组织目录 |
-| `internal/worklog/ports.py` | 状态、日志、评价、名册、报告、统计、提交和自动提醒 |
+| `internal/worklog/ports.py` | 状态、日志、评价、名册、报告、统计和提交 |
 | `internal/periodic_analysis/ports.py` | 周期状态、材料、结果、文档、草稿和确认 |
 | `internal/prompt/ports.py` | 提示词和结构化生成 |
 | `internal/notification/ports.py` | 业务通知发送 |
