@@ -89,7 +89,6 @@ class BuildNotificationsTests(unittest.TestCase):
                 mock.call.merge(date(2026, 12, 4)),
                 mock.call.finalize_pending_confirmations(date(2026, 12, 4)),
                 mock.call.student_feedback(date(2026, 12, 4)),
-                mock.call.accountability(date(2026, 12, 4)),
             ],
             chain.mock_calls,
         )

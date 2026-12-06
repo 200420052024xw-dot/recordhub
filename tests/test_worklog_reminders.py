@@ -123,8 +123,7 @@ def snapshot_with_units(units: list[LogEvaluationState]) -> DailySnapshot:
     )
 
 
-def build_service(*, notifications=None, inbox=None, snapshots=None, supervisor="HuangQing",
-                  organization=None):
+def build_service(*, notifications=None, inbox=None, snapshots=None, organization=None):
     clock = MagicMock()
     clock.now.return_value = NOW
     directory = MagicMock(
@@ -136,7 +135,6 @@ def build_service(*, notifications=None, inbox=None, snapshots=None, supervisor=
         notifications=notifications or FakeNotifications(),
         stats=FakeStats(), snapshots=snapshots or FakeSnapshots(None),
         web_base_url="https://w.jxselab.com/recordhub",
-        supervisor_userid=supervisor,
     )
 
 
@@ -263,38 +261,6 @@ class StudentFeedbackTests(unittest.TestCase):
         service = build_service(notifications=notifications, snapshots=FakeSnapshots(None))
         result = service.student_feedback(REVIEW_DAY)
         self.assertEqual("not_ready", result["status"])
-        self.assertEqual([], notifications.requests)
-
-
-class AccountabilityTests(unittest.TestCase):
-    def test_backbone_missing_goes_to_student_department_and_minister_missing_to_supervisor(self):
-        # B1（骨干）没评 S2（基层，D1）；M2（D2 部长）没评 B1（骨干，D1）→ 两个名单
-        snapshot = snapshot_with_units([
-            unit("log2", "S2", "B1", "D1", manual_skipped=True),
-            unit("log9", "B1", "M2", "D1", manual_skipped=True),
-            unit("log1", "S1", "B1", "D1"),  # 已审（非 manual_skipped 不会进名单）
-        ])
-        notifications = FakeNotifications()
-        service = build_service(notifications=notifications,
-                                snapshots=FakeSnapshots(snapshot))
-        service.accountability(REVIEW_DAY)
-        routed = [(r.receive_id, r.message) for r in notifications.requests]
-        # 骨干未评 S2 → S2 所在 D1 的部长 M1
-        backbone_notice = [message for receive_id, message in routed if receive_id == "m1user"]
-        self.assertTrue(any("张骨干" in m for m in backbone_notice))
-        # 部长（M2）未审 → 总督查
-        supervisor_notice = [message for receive_id, message in routed if receive_id == "HuangQing"]
-        self.assertTrue(any("李部长" in m for m in supervisor_notice))
-        self.assertTrue(all(r.message_type == "alert" for r in notifications.requests))
-
-    def test_supervisor_disabled_means_no_supervisor_message(self):
-        snapshot = snapshot_with_units([
-            unit("log9", "B1", "M2", "D1", manual_skipped=True),
-        ])
-        notifications = FakeNotifications()
-        service = build_service(notifications=notifications,
-                                snapshots=FakeSnapshots(snapshot), supervisor="")
-        service.accountability(REVIEW_DAY)
         self.assertEqual([], notifications.requests)
 
 

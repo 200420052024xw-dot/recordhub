@@ -1,4 +1,4 @@
-"""提交提醒与督办通知：未交成员提醒、审批提醒、学生反馈、评价督办。
+"""提交提醒与督办通知：未交成员提醒、审批提醒、学生反馈。
 
 所有通知走企微应用消息（微信插件同步到个人微信）。消息纯文本 + 链接，
 链接指向网页端（姓名+手机后四位登录，不依赖 OAuth）。
@@ -20,9 +20,7 @@ from recordhub.internal.organization import Person
 from recordhub.internal.worklog.models import DailySnapshot, UnitStatus, WorkLog
 from recordhub.internal.worklog.rules import date_cn, greeting
 from recordhub.internal.worklog.submission import submittable_departments
-from recordhub.internal.worklog.units import evaluation_table_for
 
-MINISTER_TABLE = "human_evaluations"
 # 企微文本消息上限 2048 字节（UTF-8）；日志原文在消息里限长，整体超限时撤掉原文保评价。
 _EXCERPT_LIMIT = 260
 _MAX_WECOM_BYTES = 1900
@@ -92,7 +90,6 @@ class WorklogReminderService:
         stats: ReminderStats,
         snapshots: ReminderSnapshots,
         web_base_url: str = "",
-        supervisor_userid: str = "",
     ) -> None:
         self.clock = clock
         self.organization = organization
@@ -101,7 +98,6 @@ class WorklogReminderService:
         self.stats = stats
         self.snapshots = snapshots
         self.web_base_url = web_base_url.rstrip("/")
-        self.supervisor_userid = supervisor_userid.strip()
 
     # ------------------------------------------------------------- 成员提醒
 
@@ -240,76 +236,6 @@ class WorklogReminderService:
         return {
             "workflow": "worklog",
             "action": "student_feedback",
-            "review_date": review_date.isoformat(),
-            "messages": [item.model_dump(mode="json") for item in results],
-        }
-
-    # ------------------------------------------------------------- 评价督办
-
-    def accountability(self, review_date: date) -> dict[str, object]:
-        """22:45（定稿后）：骨干未评价名单发学生所在部门部长，部长未审核名单发总督查。"""
-        snapshot = self.snapshots.load_snapshot(review_date)
-        if snapshot is None:
-            return {"workflow": "worklog", "action": "accountability",
-                    "review_date": review_date.isoformat(), "status": "not_ready",
-                    "messages": []}
-        organization = snapshot.organization
-        people = organization.person_map()
-        departments = organization.department_map()
-        # (部长, 骨干) -> 未评学生名列表；总督查 -> (部长 -> 未审学生名列表)
-        by_minister: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
-        minister_missing: dict[str, list[str]] = defaultdict(list)
-        for unit in snapshot.evaluation_units.values():
-            if unit.status == UnitStatus.FAILED or not unit.manual_skipped:
-                continue
-            student = people.get(unit.person_id)
-            evaluator = people.get(unit.evaluator_id)
-            if student is None or evaluator is None:
-                continue
-            table = evaluation_table_for(unit, organization)
-            if table == MINISTER_TABLE:
-                minister_missing[evaluator.person_id].append(student.name)
-            else:
-                department_id = (unit.department_ids or [""])[0]
-                department = departments.get(department_id)
-                if department and department.minister_id:
-                    by_minister[department.minister_id][evaluator.name].append(student.name)
-        context = DeliveryContext(mode=DeliveryMode.AUTOMATIC, target_date=review_date)
-        results = []
-        for minister_id, backlog in sorted(by_minister.items()):
-            minister = people.get(minister_id)
-            if minister is None:
-                continue
-            lines = [
-                f"- {backbone}"
-                for backbone in sorted(backlog)
-            ]
-            message = (
-                f"【通报批评】{date_cn(review_date)} 的日志评价已截止，贵部门以下骨干未按时完成评价：\n"
-                + "\n".join(lines)
-            )
-            results.append(
-                self._send(f"{review_date}:ACCOUNT:{minister_id}",
-                           minister.notify_target(), message, "alert", review_date, context)
-            )
-        if self.supervisor_userid and minister_missing:
-            entries = []
-            for evaluator_id in sorted(minister_missing):
-                evaluator = people.get(evaluator_id)
-                if evaluator is not None:
-                    entries.append(f"- {evaluator.name}")
-            message = (
-                f"【通报批评】{date_cn(review_date)} 的日志评价已截止，以下部长未按时完成评价：\n"
-                + "\n".join(entries)
-            )
-            results.append(
-                self._send(f"{review_date}:ACCOUNT:SUPERVISOR",
-                           ("default", self.supervisor_userid), message,
-                           "alert", review_date, context)
-            )
-        return {
-            "workflow": "worklog",
-            "action": "accountability",
             "review_date": review_date.isoformat(),
             "messages": [item.model_dump(mode="json") for item in results],
         }

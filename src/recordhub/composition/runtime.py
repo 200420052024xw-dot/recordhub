@@ -99,7 +99,6 @@ class Application:
                 raise RuntimeError(f"定稿链未完成：{json.dumps(result, ensure_ascii=False, default=str)}")
             if self.reminders is not None:
                 self.reminders.student_feedback(review_date)
-                self.reminders.accountability(review_date)
         elif action == "worklog.remind_unsubmitted":
             if self.reminders is None:
                 return
@@ -118,10 +117,6 @@ class Application:
             if self.reminders is None:
                 return
             self.reminders.student_feedback(date.fromisoformat(str(payload["target_date"])))
-        elif action == "worklog.accountability":
-            if self.reminders is None:
-                return
-            self.reminders.accountability(date.fromisoformat(str(payload["target_date"])))
         elif action == "worklog.close":
             self.worklogs.finalize_pending_confirmations(
                 date.fromisoformat(str(payload["target_date"]))
@@ -298,7 +293,6 @@ def build_application(
             clock=clock, organization=organization, inbox=submission_store,
             notifications=notifications, stats=stats_store, snapshots=state,
             web_base_url=settings.web_base_url,
-            supervisor_userid=settings.review_supervisor_userid,
         )
     application = Application(
         settings=settings,
