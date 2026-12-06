@@ -683,7 +683,6 @@ class WorkLogReviewService:
             for table_name, units in sorted(evaluator_groups.items()):
                 channel = "minister" if table_name == "human_evaluations" else "backbone"
                 key = f"{snapshot.target_date}:REVIEW:{evaluator_id}:{channel}"
-                entries = sorted(people[unit.person_id].name for unit in units)
                 expected, missing = scopes.get(evaluator_id, ([], []))
                 missing_names = [name.split("·")[-1] for name in missing]
                 scope = "骨干" if table_name == "human_evaluations" else "成员"
@@ -723,9 +722,8 @@ class WorkLogReviewService:
                     expected_ids = expected
                     missing_ids = missing_names
                 lines = [
-                    f"请评价以下{scope} "
+                    f"请评价{scope} "
                     f"{date_cn(snapshot.target_date)} 的工作日志：",
-                    "、".join(entries),
                     f"应交 {len(expected_ids)} 人，实交 {len(expected_ids) - len(missing_ids)} 人",
                 ]
                 if channel == "minister":
