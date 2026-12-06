@@ -734,15 +734,15 @@ class WorkLogReviewService:
                         junior_names = "、".join(
                             people[pid].name for pid in backbone_groups[leader_id]
                         )
-                        lines.append(f"        {people[leader_id].name}骨干：{junior_names}")
+                        lines.append(f"· {people[leader_id].name}骨干：{junior_names}")
                     if backbone_self:
                         lines.append(
-                            "        骨干本人未交："
+                            "· 骨干本人未交："
                             + "、".join(people[pid].name for pid in backbone_self)
                         )
                     if unassigned:
                         lines.append(
-                            "        未分配骨干："
+                            "· 未分配骨干："
                             + f"{dept_name}的" + "、".join(people[pid].name for pid in unassigned)
                         )
                 elif missing_ids:
