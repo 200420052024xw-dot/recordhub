@@ -190,8 +190,7 @@ def setup_logging(settings: LoggingSettings):
     if not isinstance(level, int):
         raise ValueError(f"RECORDHUB_LOG_LEVEL 无效: {settings.log_level!r}")
     install_record_factory(settings.release, (settings.deepseek.api_key,
-        settings.admin_token, settings.workbuddy_token,
-        settings.query_token, settings.review_token))
+        settings.admin_token, settings.workbuddy_token, settings.ops_token))
     console = logging.StreamHandler(sys.stderr)
     console.setLevel(level)
     console.addFilter(EventFilter())

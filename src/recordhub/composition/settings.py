@@ -156,10 +156,10 @@ class AppSettings:
     alert_analysis_timeout_seconds: int = 15
     alert_summary_minutes: int = 360
     release: str = "unknown"
-    # 日志查询（WorkBuddy 查询口径）专用 token；留空时查询接口 503 不可用。
-    query_token: str = ""
-    # 批改（WorkBuddy 批改口径）专用 token；留空时批改接口 503 不可用。
-    review_token: str = ""
+    # ops 运维接口的 Bearer Token；留空时 ops 接口 503 不可用。
+    ops_token: str = ""
+    # ops 运维接口的第二道口令（请求头 X-Ops-Password）；留空时 ops 接口 503 不可用。
+    ops_password: str = ""
     # 网页端会话 cookie 的签名密钥；留空时网页端点 503 不可用。
     web_session_secret: str = ""
     # 网页端入口地址：通知消息里的「填写入口 / 审批入口 / 详情」链接都指向这里。
@@ -223,8 +223,8 @@ class AppSettings:
             alert_analysis_timeout_seconds=_positive_int("RECORDHUB_ALERT_ANALYSIS_TIMEOUT_SECONDS", 15),
             alert_summary_minutes=_positive_int("RECORDHUB_ALERT_SUMMARY_MINUTES", 360),
             release=os.getenv("RECORDHUB_RELEASE", "unknown").strip() or "unknown",
-            query_token=os.getenv("RECORDHUB_QUERY_TOKEN", "").strip(),
-            review_token=os.getenv("RECORDHUB_REVIEW_TOKEN", "").strip(),
+            ops_token=os.getenv("RECORDHUB_OPS_TOKEN", "").strip(),
+            ops_password=os.getenv("RECORDHUB_OPS_PASSWORD", "").strip(),
             web_session_secret=os.getenv("RECORDHUB_WEB_SESSION_SECRET", "").strip(),
             web_base_url=os.getenv("RECORDHUB_WEB_BASE_URL", "").strip().rstrip("/"),
             review_supervisor_userid=os.getenv("RECORDHUB_REVIEW_SUPERVISOR_USERID", "").strip(),

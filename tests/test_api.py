@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import time
 import unittest
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -13,11 +15,16 @@ from recordhub.internal.worklog.submission import SubmissionResult
 
 WORKBUDDY = {"Authorization": "Bearer workbuddy"}
 ADMIN = {"Authorization": "Bearer admin"}
+OPS = {"Authorization": "Bearer ops", "X-Ops-Password": "opspw"}
+# 固定时间：ops 与 admin 走同一批桩时，两边响应要能逐字比对。
+RUN_AT = datetime(2026, 11, 11, 8, 0, tzinfo=timezone.utc)
 
 
 class FakeSettings:
     admin_token = "admin"
     workbuddy_token = "workbuddy"
+    ops_token = "ops"
+    ops_password = "opspw"
 
 
 class StaticOrganization:
@@ -26,6 +33,8 @@ class StaticOrganization:
     def __init__(self, organization: Organization) -> None:
         self.organization = organization
         self.added_persons: list[Person] = []
+        self.updated_persons: list[tuple[str, dict[str, object]]] = []
+        self.removed_persons: list[str] = []
 
     def get(self) -> Organization:
         return self.organization
@@ -35,6 +44,14 @@ class StaticOrganization:
 
     def add_person(self, person: Person) -> Organization:
         self.added_persons.append(person)
+        return self.organization
+
+    def update_person(self, person_id: str, changes: dict[str, object]) -> Organization:
+        self.updated_persons.append((person_id, changes))
+        return self.organization
+
+    def remove_person(self, person_id: str) -> Organization:
+        self.removed_persons.append(person_id)
         return self.organization
 
 
@@ -61,14 +78,31 @@ class FakeWorkLogs:
     notifications = SimpleNamespace(for_date=lambda target_date: [])
 
     def start(self, target_date):
-        now = datetime.now(timezone.utc)
+        return self._run(target_date)
+
+    def resume(self, target_date):
+        return self._run(target_date)
+
+    def refresh_submission_statistics(self, target_date):
+        return {"target_date": target_date.isoformat(), "submitted": 1, "missing": 0}
+
+    def finalize_pending_confirmations(self, target_date):
+        return {"target_date": target_date.isoformat(), "finalized": 2}
+
+    def write_final_evaluations(self, target_date):
+        return {"target_date": target_date.isoformat(), "written": 2}
+
+    def send_notifications(self, target_date, message_type, context=None):
+        return {"target_date": target_date.isoformat(), "sent": 1}
+
+    def _run(self, target_date):
         return WorkLogRun(
             workflow_run_id="run",
             target_date=target_date,
             status="COMPLETED",
             current_stage="completed",
-            started_at=now,
-            updated_at=now,
+            started_at=RUN_AT,
+            updated_at=RUN_AT,
         )
 
 
@@ -129,6 +163,9 @@ class FakeReviews:
         self.requests.append(request)
         return {"code": "OK", "item_id": request.item_id, "received": True}
 
+    def merge(self, target_date):
+        return {"target_date": target_date.isoformat(), "merged": 1}
+
     def window(self):
         return self.window_state
 
@@ -157,6 +194,38 @@ class FakeQueries:
         return dict(self.result)
 
 
+class FakePeriodic:
+    def __init__(self):
+        self.state = SimpleNamespace(load=lambda run_id: None)
+        self.requests: list[tuple[str, object]] = []
+
+    def start(self, kind, scheduled_date):
+        self.requests.append((kind, scheduled_date))
+        return self._run(scheduled_date)
+
+    def resume(self, run_id):
+        self.requests.append((run_id, "resume"))
+        return self._run(date(2026, 11, 11))
+
+    def retry_blocked(self, kind):
+        self.requests.append((kind, "retry"))
+        return []
+
+    def send_notifications(self, target_date, message_type, kind, context=None):
+        return {"target_date": target_date.isoformat(), "sent": 1}
+
+    def _run(self, target_date):
+        return WorkLogRun(
+            workflow_run_id="run",
+            workflow_type="periodic",
+            target_date=target_date,
+            status="COMPLETED",
+            current_stage="completed",
+            started_at=RUN_AT,
+            updated_at=RUN_AT,
+        )
+
+
 class FakeApplication:
     def __init__(self, *, organization: Organization | None = None):
         self.settings = FakeSettings()
@@ -166,7 +235,7 @@ class FakeApplication:
         self.submissions = FakeSubmissions()
         self.reviews = FakeReviews()
         self.queries = FakeQueries()
-        self.periodic = SimpleNamespace(state=SimpleNamespace(load=lambda run_id: None))
+        self.periodic = FakePeriodic()
         self.started = False
         self.stopped = False
 
@@ -493,6 +562,165 @@ class WorkBuddyRouteTests(unittest.TestCase):
             with self.subTest(path=path):
                 response = self.client.post(path, headers=WORKBUDDY, json={})
                 self.assertEqual(response.status_code, 404)
+
+
+class OpsApiTests(unittest.TestCase):
+    """ops 路由组：token + 密码双因子，处理逻辑与 admin 一致。"""
+
+    def setUp(self):
+        self.application = FakeApplication()
+        self.client = TestClient(create_app(self.application))
+
+    def test_ops_requires_bearer_token(self):
+        for headers in (
+            {},
+            {"X-Ops-Password": "opspw"},
+            {"Authorization": "Bearer wrong", "X-Ops-Password": "opspw"},
+        ):
+            with self.subTest(headers=headers):
+                response = self.client.post(
+                    "/api/v1/ops/worklogs/2026-11-11/run",
+                    headers=headers,
+                )
+                self.assertEqual(response.status_code, 401)
+
+    def test_ops_rejects_wrong_password(self):
+        response = self.client.post(
+            "/api/v1/ops/worklogs/2026-11-11/run",
+            headers={"Authorization": "Bearer ops", "X-Ops-Password": "wrong"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["error"]["message"], "Invalid ops password")
+
+    def test_ops_locks_after_five_failures(self):
+        for attempt in range(5):
+            with self.subTest(attempt=attempt):
+                response = self.client.post(
+                    "/api/v1/ops/worklogs/2026-11-11/run",
+                    headers={"Authorization": "Bearer ops", "X-Ops-Password": "wrong"},
+                )
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(
+                    response.json()["error"]["message"], "Invalid ops password"
+                )
+        # 锁定期内密码正确也进不来。
+        response = self.client.post(
+            "/api/v1/ops/worklogs/2026-11-11/run",
+            headers=OPS,
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["error"]["message"], "Ops locked, retry later")
+
+    def test_ops_lock_expires_after_ten_minutes(self):
+        wrong = {"Authorization": "Bearer ops", "X-Ops-Password": "wrong"}
+        for _ in range(5):
+            self.client.post("/api/v1/ops/worklogs/2026-11-11/run", headers=wrong)
+        locked = self.client.post("/api/v1/ops/worklogs/2026-11-11/run", headers=OPS)
+        self.assertEqual(locked.status_code, 403)
+        with mock.patch("recordhub.external.api.ops_auth.time") as fake_time:
+            fake_time.monotonic.return_value = time.monotonic() + 601
+            response = self.client.post("/api/v1/ops/worklogs/2026-11-11/run", headers=OPS)
+        self.assertEqual(response.status_code, 200)
+
+    def test_ops_success_clears_the_failure_counter(self):
+        wrong = {"Authorization": "Bearer ops", "X-Ops-Password": "wrong"}
+        for _ in range(4):
+            self.assertEqual(
+                self.client.post("/api/v1/ops/worklogs/2026-11-11/run", headers=wrong).status_code,
+                403,
+            )
+        self.assertEqual(
+            self.client.post("/api/v1/ops/worklogs/2026-11-11/run", headers=OPS).status_code,
+            200,
+        )
+        # 成功一次，之前那 4 次失败就不算数了：再错 4 次也不上锁。
+        for _ in range(4):
+            response = self.client.post(
+                "/api/v1/ops/worklogs/2026-11-11/run", headers=wrong
+            )
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.json()["error"]["message"], "Invalid ops password")
+
+    def test_ops_run_forwards_like_admin(self):
+        response = self.client.post(
+            "/api/v1/ops/worklogs/2026-11-11/run",
+            headers=OPS,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["target_date"], "2026-11-11")
+
+    def test_ops_unconfigured_password_is_503(self):
+        application = FakeApplication()
+        application.settings = SimpleNamespace(
+            admin_token="admin",
+            workbuddy_token="workbuddy",
+            ops_token="ops",
+            ops_password="",
+        )
+        client = TestClient(create_app(application))
+        response = client.post("/api/v1/ops/worklogs/2026-11-11/run", headers=OPS)
+        self.assertEqual(response.status_code, 503)
+
+    def test_ops_unconfigured_token_is_503(self):
+        application = FakeApplication()
+        application.settings = SimpleNamespace(
+            admin_token="admin",
+            workbuddy_token="workbuddy",
+            ops_token="",
+            ops_password="opspw",
+        )
+        client = TestClient(create_app(application))
+        response = client.post("/api/v1/ops/worklogs/2026-11-11/run", headers=OPS)
+        self.assertEqual(response.status_code, 503)
+
+    def test_ops_route_table_mirrors_admin(self):
+        paths = self.client.app.openapi()["paths"]
+        admin_routes = {
+            path.replace("/api/v1/admin/", "/api/v1/ops/"): sorted(operations)
+            for path, operations in paths.items()
+            if path.startswith("/api/v1/admin/")
+        }
+        ops_routes = {
+            path: sorted(operations)
+            for path, operations in paths.items()
+            if path.startswith("/api/v1/ops/")
+        }
+        self.assertTrue(admin_routes)
+        self.assertEqual(ops_routes, admin_routes)
+
+    def test_ops_handlers_answer_like_admin(self):
+        cases = (
+            ("post", "/worklogs/2026-11-11/run", None),
+            ("post", "/worklogs/2026-11-11/resume", None),
+            ("post", "/worklogs/2026-11-11/statistics", None),
+            ("post", "/worklogs/2026-11-11/finalize", None),
+            ("post", "/worklogs/2026-11-11/final-evaluations", None),
+            ("post", "/worklogs/2026-11-11/reviews/merge", None),
+            ("get", "/worklogs/2026-11-11/issues", None),
+            ("post", "/notifications/send", {"dates": ["2026-11-11"]}),
+            ("get", "/notifications/2026-11-11", None),
+            ("get", "/organization/persons", None),
+            ("post", "/organization/refresh", None),
+            ("post", "/analysis/stage/2026-11-11", None),
+            ("get", "/analysis/runs/run-1", None),
+            ("post", "/analysis/retry", None),
+        )
+        for method, suffix, body in cases:
+            with self.subTest(route=suffix):
+                # 同一个 X-Request-ID：错误信封里带 request_id，不然两次请求没法逐字比。
+                payload = {"json": body} if body is not None else {}
+                admin = getattr(self.client, method)(
+                    f"/api/v1/admin{suffix}",
+                    headers={**ADMIN, "X-Request-ID": "parity"},
+                    **payload,
+                )
+                ops = getattr(self.client, method)(
+                    f"/api/v1/ops{suffix}",
+                    headers={**OPS, "X-Request-ID": "parity"},
+                    **payload,
+                )
+                self.assertEqual(ops.status_code, admin.status_code)
+                self.assertEqual(ops.json(), admin.json())
 
 
 if __name__ == "__main__":

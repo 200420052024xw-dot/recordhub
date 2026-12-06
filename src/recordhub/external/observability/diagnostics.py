@@ -169,7 +169,7 @@ def redact(value: str) -> str:
     value = re.sub(r"(?i)(Bearer\s+)[^\s\"']+", r"\1[REDACTED]", value)
     return re.sub(
         r"(?i)((?:access_key|ticket|app_secret|api_key|tenant_access_token|"
-        r"access_token|authorization|password|admin_token|workbuddy_token|query_token|review_token)[\"']?\s*[:=]\s*[\"']?)[^\s&\"',}]+",
+        r"access_token|authorization|password|admin_token|workbuddy_token|ops_token|ops_password)[\"']?\s*[:=]\s*[\"']?)[^\s&\"',}]+",
         r"\1[REDACTED]", value)
 
 

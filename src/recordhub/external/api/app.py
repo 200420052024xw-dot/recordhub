@@ -21,6 +21,7 @@ from recordhub.external.api.dto import (
     SubmitWorkLogRequest,
     VerifyRequest,
 )
+from recordhub.external.api.ops_auth import OpsGuard
 from recordhub.external.web.routes import create_web_router, mount_web_assets
 from recordhub.internal.kernel import DomainError
 from recordhub.internal.notification import DeliveryContext, DeliveryMode
@@ -80,6 +81,8 @@ def _require_token(expected: str, authorization: str | None) -> None:
 
 def create_app(application: Any) -> FastAPI:
     settings = application.settings
+    # ops 闸门实例整个 app 共用：锁状态跟着它走，重启即清零。
+    ops_guard = OpsGuard(settings.ops_token, settings.ops_password)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -148,6 +151,13 @@ def create_app(application: Any) -> FastAPI:
 
     def require_workbuddy(authorization: Annotated[str | None, Header()] = None) -> None:
         _require_token(settings.workbuddy_token, authorization)
+
+    def require_ops(
+        authorization: Annotated[str | None, Header()] = None,
+        x_ops_password: Annotated[str | None, Header()] = None,
+    ) -> None:
+        """ops 走双因子：Bearer 令牌 + X-Ops-Password 密码，缺一不可。"""
+        ops_guard.check(authorization, x_ops_password)
 
     def identify_person(name: str, code: str) -> Person:
         """按姓名 + 手机号后四位认定一个人；认不准就说认不准。"""
@@ -331,6 +341,127 @@ def create_app(application: Any) -> FastAPI:
     def retry_analysis(kind: str = "all") -> dict[str, object]:
         runs = application.periodic.retry_blocked(kind)
         return {"runs": [run.model_dump(mode="json") for run in runs]}
+
+    # ops 路由组：处理逻辑与 admin 一致，只是把闸门换成双因子。
+    @app.post(
+        "/api/v1/ops/worklogs/{target_date}/run",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_run_worklog(target_date: date) -> dict[str, object]:
+        return run_worklog(target_date)
+
+    @app.post(
+        "/api/v1/ops/worklogs/{target_date}/resume",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_resume_worklog(target_date: date) -> dict[str, object]:
+        return resume_worklog(target_date)
+
+    @app.post(
+        "/api/v1/ops/worklogs/{target_date}/statistics",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_statistics(target_date: date) -> dict[str, object]:
+        return statistics(target_date)
+
+    @app.post(
+        "/api/v1/ops/worklogs/{target_date}/reviews/merge",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_merge_reviews(target_date: date) -> dict[str, object]:
+        return merge_reviews(target_date)
+
+    @app.post(
+        "/api/v1/ops/worklogs/{target_date}/finalize",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_finalize(target_date: date) -> dict[str, object]:
+        return finalize(target_date)
+
+    @app.post(
+        "/api/v1/ops/worklogs/{target_date}/final-evaluations",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_final_evaluations(target_date: date) -> dict[str, object]:
+        return final_evaluations(target_date)
+
+    @app.get(
+        "/api/v1/ops/worklogs/{target_date}/issues",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_issues(target_date: date) -> dict[str, object]:
+        return issues(target_date)
+
+    @app.post("/api/v1/ops/notifications/send", dependencies=[Depends(require_ops)])
+    def ops_send_notifications(request: NotificationSendRequest) -> dict[str, object]:
+        return send_notifications(request)
+
+    @app.get(
+        "/api/v1/ops/notifications/{target_date}",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_notification_status(target_date: date) -> dict[str, object]:
+        return notification_status(target_date)
+
+    @app.post(
+        "/api/v1/ops/organization/refresh",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_refresh_organization() -> dict[str, object]:
+        return refresh_organization()
+
+    @app.get(
+        "/api/v1/ops/organization/persons",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_list_persons() -> dict[str, object]:
+        return list_persons()
+
+    @app.post(
+        "/api/v1/ops/organization/persons",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_add_person(request: PersonCreateRequest) -> dict[str, object]:
+        return add_person(request)
+
+    @app.put(
+        "/api/v1/ops/organization/persons/{person_id}",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_update_person(person_id: str, request: PersonUpdateRequest) -> dict[str, object]:
+        return update_person(person_id, request)
+
+    @app.delete(
+        "/api/v1/ops/organization/persons/{person_id}",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_delete_person(person_id: str) -> dict[str, object]:
+        return delete_person(person_id)
+
+    @app.post(
+        "/api/v1/ops/analysis/{kind}/{scheduled_date}",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_run_analysis(kind: str, scheduled_date: date) -> dict[str, object]:
+        return run_analysis(kind, scheduled_date)
+
+    @app.post(
+        "/api/v1/ops/analysis/runs/{run_id}/resume",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_resume_analysis(run_id: str) -> dict[str, object]:
+        return resume_analysis(run_id)
+
+    @app.get(
+        "/api/v1/ops/analysis/runs/{run_id}",
+        dependencies=[Depends(require_ops)],
+    )
+    def ops_get_analysis(run_id: str) -> dict[str, object]:
+        return get_analysis(run_id)
+
+    @app.post("/api/v1/ops/analysis/retry", dependencies=[Depends(require_ops)])
+    def ops_retry_analysis(kind: str = "all") -> dict[str, object]:
+        return retry_analysis(kind)
 
     @app.post("/api/v1/workbuddy/verify", dependencies=[Depends(require_workbuddy)])
     def verify(request: VerifyRequest) -> dict[str, object]:

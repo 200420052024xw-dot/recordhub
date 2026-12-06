@@ -25,6 +25,8 @@ PERSON = Person(
 class FakeSettings:
     admin_token = "admin"
     workbuddy_token = "workbuddy"
+    ops_token = "ops"
+    ops_password = "opspw"
     confirmation_webhook_token = "webhook"
     web_session_secret = SECRET
 
@@ -287,7 +289,13 @@ class WebApiTests(unittest.TestCase):
 
     def test_web_endpoints_are_closed_without_a_secret(self):
         application = FakeApplication()
-        application.settings = SimpleNamespace(web_session_secret="")
+        application.settings = SimpleNamespace(
+            web_session_secret="",
+            admin_token="admin",
+            workbuddy_token="workbuddy",
+            ops_token="ops",
+            ops_password="opspw",
+        )
         client = TestClient(create_app(application))
         response = client.post(
             "/api/v1/web/session", json={"name": "李昂", "code": "1024"}
