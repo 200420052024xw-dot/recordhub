@@ -189,6 +189,8 @@ recordhub database init              # 建表，可重复执行
 
 `/ops/*` 与 `/admin/*` 一一对应，处理逻辑相同，只是鉴权换成双因子；`/admin/*` 保留给脚本和 curl。
 
+批改与提交一样直写 MySQL，没有待合并的本地暂存；`reviews/merge` 端点仍然保留，合并数恒为 0。
+
 管理员路由使用 `RECORDHUB_ADMIN_TOKEN`；WorkBuddy 五个路由共用 `RECORDHUB_WORKBUDDY_TOKEN`；运维路由需要两道凭据：`Authorization: Bearer <RECORDHUB_OPS_TOKEN>` 和请求头 `X-Ops-Password`（`RECORDHUB_OPS_PASSWORD`）。运维密码连续输错 5 次锁 10 分钟，锁只存在进程内，重启即清零。
 
 网页端路由不收 Token：登录者从签名 cookie 认出，`person_id` 一律取自 cookie，不接受请求体或查询参数。前端页面在 `/`，静态资源在 `/static/*`。
@@ -206,13 +208,12 @@ recordhub database init              # 建表，可重复执行
 | `periodic_analysis/<run_id>.json` | 周期任务状态 |
 | `periodic_activation.json` | 周期分析首次启用日期 |
 | `rosters/<date>.json` | 历史组织名册 |
-| `reviews/<kind>/<reviewer>.json` | 待合并批改 |
 | `appointments.sqlite3` | 调度预约和重试状态 |
 | `admin_alerts.sqlite3` | 管理员事故、分析和投递台账 |
 
 建议新部署使用新的空目录。状态存储不会迁移旧数据；检测到 `workflow1/`、`workflow2/` 等旧标记或不支持的 schema 时会拒绝启动，不会自动删除。
 
-日志提交直接写入 MySQL 的 `worklog_submission` 表，状态目录不再保留提交暂存。
+日志提交和人工批改都直接写入 MySQL（分别是 `worklog_submission` 和 `worklog_review_submission` 表），状态目录不再保留提交暂存和批改暂存。
 
 运行日志位于 `RECORDHUB_LOG_DIR`，默认 `logs/`。
 

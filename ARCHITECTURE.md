@@ -55,7 +55,7 @@ external -> composition
 
 - `api/`：FastAPI 路由、DTO、Token 和错误映射。
 - `cli/`：参数解析、命令分发和 JSON 输出。
-- `persistence/`：MySQL 组织与工作流存储、原子 JSON 状态、缓存、名册和批改暂存；日志提交直写 MySQL，不再经本地暂存文件。
+- `persistence/`：MySQL 组织与工作流存储、原子 JSON 状态、缓存和名册；日志提交与人工批改都直写 MySQL，不经本地暂存文件。
 - `llm/`：DeepSeek 传输、提示词执行和结构化输出校验。
 - `scheduler/`：APScheduler、SQLite 预约簿和重试派发。
 - `observability/`：JSONL 日志、诊断、事故聚合和管理员告警。
