@@ -295,7 +295,7 @@ class DailyReportRecipientTests(unittest.TestCase):
         )
         self.assertEqual(["sent"] * 3, [item["status"] for item in messages])
         self.assertIn("应交 4 人｜实交 0 人", reports[MINISTER])
-        self.assertIn("未交 4 人｜提交率 0%", reports[MINISTER])
+        self.assertNotIn("提交率", reports[MINISTER])
         self.assertIn("【待评价骨干 · 0人】\n暂无", reports[MINISTER])
         self.assertIn("应交 1 人｜实交 0 人", reports["2026-11-10:REVIEW:B1:backbone"])
         self.assertIn("基层甲", reports["2026-11-10:REVIEW:B1:backbone"])
@@ -303,10 +303,44 @@ class DailyReportRecipientTests(unittest.TestCase):
     def test_minister_report_shows_whole_department_submission(self):
         reports, _ = send_daily_reports(two_group_organization(), logs=[submitted("L-B2", "B2")])
         self.assertIn("应交 4 人｜实交 1 人", reports[MINISTER])
-        self.assertIn("未交 3 人｜提交率 25%", reports[MINISTER])
+        self.assertNotIn("提交率", reports[MINISTER])
         self.assertIn("【待评价骨干 · 1人】\n骨干乙", reports[MINISTER])
         # 骨干乙自己交了，但他名下的基层乙没交：骨干版照发。
         self.assertIn("应交 1 人｜实交 0 人", reports["2026-11-10:REVIEW:B2:backbone"])
+
+    def test_daily_report_layout_follows_the_approved_sample(self):
+        # 用户 2026-12-07 的样例：统计只留「应交｜实交」，
+        # 未提交人员（含分组名单）排在待评价前面；骨干版同构。
+        reports, _ = send_daily_reports(
+            two_group_organization(), logs=[submitted("L-B2", "B2"), submitted("L-J1", "J1")]
+        )
+        self.assertEqual(
+            "\n".join([
+                "📋 部门日志日报｜11月10日",
+                "部长老师，以下为昨日部门日志提交情况。",
+                "应交 4 人｜实交 2 人",
+                "【未提交人员 · 2人】",
+                "骨干乙组（1人）：基层乙",
+                "部长组（1人）：骨干甲",
+                "【待评价骨干 · 1人】",
+                "骨干乙",
+                "请完成日志评价，并督促未交人员。",
+            ]),
+            reports[MINISTER],
+        )
+        self.assertEqual(
+            "\n".join([
+                "📋 小组日志日报｜11月10日",
+                "骨干乙同学，以下为昨日小组日志提交情况。",
+                "应交 1 人｜实交 0 人",
+                "【未提交人员 · 1人】",
+                "基层乙",
+                "【待评价日志】",
+                "暂无",
+                "请督促上述同学提交日志。",
+            ]),
+            reports["2026-11-10:REVIEW:B2:backbone"],
+        )
 
     def test_minister_report_ends_with_one_call_to_action(self):
         reports, _ = send_daily_reports(two_group_organization(), logs=[])

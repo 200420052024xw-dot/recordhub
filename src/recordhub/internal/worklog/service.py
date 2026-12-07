@@ -690,6 +690,8 @@ class WorkLogReviewService:
                     continue
                 units = channels[channel]
                 key = f"{snapshot.target_date}:REVIEW:{evaluator_id}:{channel}"
+                # 版式按用户 2026-12-07 的样例：统计只留「应交｜实交」，
+                # 未提交人员（含名单）排在待评价前面；部长版和骨干版同构。
                 if channel == "minister":
                     # 部长看整个部门的提交盘面；未交按分管骨干分组列出。
                     department_id = _minister_department(units, members.get(evaluator_id, {}))
@@ -708,15 +710,10 @@ class WorkLogReviewService:
                         else:
                             unassigned.append(pid)
                     submitted_count = len(expected_ids) - len(missing_ids)
-                    rate = _submission_rate(submitted_count, len(expected_ids))
-                    pending_reviewers = sorted(people[u.person_id].name for u in units)
                     lines = [
                         f"📋 部门日志日报｜{date_cn(snapshot.target_date)}",
                         f"{greeting(evaluator)}以下为昨日部门日志提交情况。",
                         f"应交 {len(expected_ids)} 人｜实交 {submitted_count} 人",
-                        f"未交 {len(missing_ids)} 人｜提交率 {rate}",
-                        f"【待评价骨干 · {len(units)}人】",
-                        *(pending_reviewers or ["暂无"]),
                         f"【未提交人员 · {len(missing_ids)}人】",
                     ]
                     for leader_id in sorted(backbone_groups):
@@ -731,25 +728,30 @@ class WorkLogReviewService:
                             f"未分配骨干（{len(unassigned)}人）："
                             + "、".join(people[pid].name for pid in unassigned)
                         )
+                    pending_reviewers = sorted(people[u.person_id].name for u in units)
+                    lines += [
+                        f"【待评价骨干 · {len(units)}人】",
+                        *(pending_reviewers or ["暂无"]),
+                    ]
                 else:
                     # 骨干只看自己名下基层的情况。
                     expected_ids = expected
                     missing_ids = missing_names
                     submitted_ids = [name for name in expected if name.split("·")[-1] not in missing_ids]
                     submitted_count = len(submitted_ids)
-                    rate = _submission_rate(submitted_count, len(expected_ids))
                     pending_logs = sorted(submitted_ids)
                     lines = [
                         f"📋 小组日志日报｜{date_cn(snapshot.target_date)}",
                         f"{greeting(evaluator)}以下为昨日小组日志提交情况。",
                         f"应交 {len(expected_ids)} 人｜实交 {submitted_count} 人",
-                        f"未交 {len(missing_ids)} 人｜提交率 {rate}",
-                        "【待评价日志】",
-                        *(pending_logs or ["暂无"]),
                         f"【未提交人员 · {len(missing_ids)}人】",
                     ]
                     if missing_ids:
                         lines.append("、".join(missing_ids))
+                    lines += [
+                        "【待评价日志】",
+                        *(pending_logs or ["暂无"]),
+                    ]
                 if channel == "minister":
                     lines.append("请完成日志评价，并督促未交人员。")
                 else:
@@ -899,10 +901,3 @@ def _department_submission(
         if status is None or department_id not in status.department_ids:
             missing_ids.append(person_id)
     return expected_ids, missing_ids
-
-
-def _submission_rate(submitted: int, expected: int) -> str:
-    """提交率：整数百分比不带小数，如「25%」「2.6%」。"""
-    if not expected:
-        return "0%"
-    return f"{submitted / expected * 100:.1f}".rstrip("0").rstrip(".") + "%"
