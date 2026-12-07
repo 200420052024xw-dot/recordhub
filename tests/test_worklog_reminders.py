@@ -217,6 +217,28 @@ class RemindUnsubmittedTests(unittest.TestCase):
 
 
 class MinisterRemindTests(unittest.TestCase):
+    def test_notifications_use_evaluation_wording(self):
+        # 2026-12-07 用户拍板：统一用「评价」，不再用「审批」。
+        snapshot = snapshot_with_units([
+            unit("log1", "S1", "M1", "D1", status=UnitStatus.WAITING_CONFIRMATION),
+        ])
+        notifications = FakeNotifications()
+        service = build_service(notifications=notifications, snapshots=FakeSnapshots(snapshot))
+        service.minister_remind(REVIEW_DAY, final=False)
+        service.minister_remind(REVIEW_DAY, final=True)
+        messages = [request.message for request in notifications.requests]
+        self.assertEqual(2, len(messages))
+        for message in messages:
+            self.assertNotIn("审批", message)
+            self.assertNotIn("审核", message)
+        self.assertIn("🔔 日志评价提醒｜", messages[0])
+        self.assertIn("⚠️ 日志评价最后提醒｜", messages[1])
+        self.assertIn("您还有 1 条日志评价待完成", messages[0])
+        self.assertIn("剩余待评价：1 条", messages[1])
+        self.assertIn("截止时间：今晚 22:30", messages[0])
+        self.assertIn("请于今晚 22:30 前完成评价。", messages[1])
+        self.assertIn("评价入口：", messages[0])
+
     def test_evaluator_is_reminded_while_awaiting_confirmation(self):
         # 生产实况：01:00 跑完后，有人工评价人的单元都是 WAITING_CONFIRMATION
         # （AI 已出、等人确认）。这就是「还等着这条评价」，必须提醒。
@@ -228,7 +250,7 @@ class MinisterRemindTests(unittest.TestCase):
         service.minister_remind(REVIEW_DAY, final=False)
         self.assertEqual(1, len(notifications.requests))
         self.assertEqual("m1user", notifications.requests[0].receive_id)
-        self.assertIn("您还有 1 条日志评价待审批", notifications.requests[0].message)
+        self.assertIn("您还有 1 条日志评价待完成", notifications.requests[0].message)
 
     def test_confirmed_units_are_not_reminded(self):
         snapshot = snapshot_with_units([
@@ -253,7 +275,7 @@ class MinisterRemindTests(unittest.TestCase):
         notified = {r.receive_id for r in notifications.requests}
         self.assertEqual({"m1user", "m2user", "b1user"}, notified)
         m1_message = next(r.message for r in notifications.requests if r.receive_id == "m1user")
-        self.assertIn("您还有 1 条日志评价待审批", m1_message)
+        self.assertIn("您还有 1 条日志评价待完成", m1_message)
         self.assertFalse(result["final"])
 
     def test_final_round_warns_about_ten_minutes(self):

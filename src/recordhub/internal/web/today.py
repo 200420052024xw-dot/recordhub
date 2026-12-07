@@ -26,9 +26,9 @@ from recordhub.internal.worklog.submission import (
 )
 
 LABELS = {
-    "review": "审核日志",
-    "stage": "审核阶段小结",
-    "monthly": "审核月度报告",
+    "review": "评价日志",
+    "stage": "评价阶段小结",
+    "monthly": "评价月度报告",
     "fill": "填写日志",
 }
 # 日志评价人只有骨干（评基层）和部长（评骨干）；报告草稿只发给部长。

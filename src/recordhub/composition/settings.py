@@ -162,7 +162,7 @@ class AppSettings:
     ops_password: str = ""
     # 网页端会话 cookie 的签名密钥；留空时网页端点 503 不可用。
     web_session_secret: str = ""
-    # 网页端入口地址：通知消息里的「填写入口 / 审批入口 / 详情」链接都指向这里。
+    # 网页端入口地址：通知消息里的「填写入口 / 评价入口 / 详情」链接都指向这里。
     web_base_url: str = ""
     # 评价督办收件人（总督查）的企微 userid；留空时部长未审核名单不发。
     review_supervisor_userid: str = ""

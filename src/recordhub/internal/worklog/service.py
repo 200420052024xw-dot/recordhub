@@ -758,7 +758,7 @@ class WorkLogReviewService:
                 else:
                     lines.append("请督促上述同学提交日志。")
                 if self.web_base_url:
-                    lines.append(f"审批入口：{self.web_base_url}")
+                    lines.append(f"评价入口：{self.web_base_url}")
                 message = "\n".join(lines)
                 results.append(
                     self._send(
@@ -817,7 +817,7 @@ class WorkLogReviewService:
             *rows,
         ]
         if self.web_base_url:
-            lines.append(f"审批入口：{self.web_base_url}")
+            lines.append(f"评价入口：{self.web_base_url}")
         results = [
             self._send(
                 snapshot,

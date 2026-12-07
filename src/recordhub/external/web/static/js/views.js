@@ -4,10 +4,10 @@ import { icon } from './icons.js';
 import { esc, has, hhmm, linesOf, md, slug, wd } from './format.js';
 
 export const LABELS = {
-  review: '审核日志',
+  review: '评价日志',
   fill: '填写日志',
-  stage: '审核阶段小结',
-  monthly: '审核月度报告'
+  stage: '评价阶段小结',
+  monthly: '评价月度报告'
 };
 export const FIELDS = [
   ['progress', '工作进展'],
@@ -241,7 +241,7 @@ export function viewFill(st, mode) {
     action(foot, st.actionError) + '</form>';
 }
 
-/* ── 审核日志 ── */
+/* ── 评价日志 ── */
 
 function excerpt(item) {
   for (const [key] of FIELDS) if (item.log[key]) return item.log[key];
@@ -350,7 +350,7 @@ export function viewReviewDetail(st, item, mode) {
     action(foot, st.actionError) + '</form></article>';
 }
 
-/* ── 审核阶段小结 / 月度报告：一份文档，看了直接改 ── */
+/* ── 评价阶段小结 / 月度报告：一份文档，看了直接改 ── */
 
 function reportRow(kind, item, current) {
   const done = !!item.submitted;

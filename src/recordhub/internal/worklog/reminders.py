@@ -1,4 +1,4 @@
-"""提交提醒与督办通知：未交成员提醒、审批提醒、学生反馈。
+"""提交提醒与督办通知：未交成员提醒、评价提醒、学生反馈。
 
 所有通知走企微应用消息（微信插件同步到个人微信）。消息纯文本 + 链接，
 链接指向网页端（姓名+手机后四位登录，不依赖 OAuth）。
@@ -163,7 +163,7 @@ class WorklogReminderService:
             "messages": [item.model_dump(mode="json") for item in results],
         }
 
-    # ------------------------------------------------------------- 部长审批提醒
+    # ------------------------------------------------------------- 部长评价提醒
 
     def minister_remind(self, review_date: date, *, final: bool) -> dict[str, object]:
         """22:00/22:20：提醒还有未审条目的部长。"""
@@ -178,19 +178,19 @@ class WorklogReminderService:
                 continue
             if final:
                 lines = [
-                    f"⚠️ 日志审批最后提醒｜{date_cn(review_date)}",
-                    f"剩余待审批：{len(units)} 条",
+                    f"⚠️ 日志评价最后提醒｜{date_cn(review_date)}",
+                    f"剩余待评价：{len(units)} 条",
                     "剩余时间：10 分钟",
-                    "请于今晚 22:30 前完成审批。",
+                    "请于今晚 22:30 前完成评价。",
                 ]
             else:
                 lines = [
-                    f"🔔 日志审批提醒｜{date_cn(review_date)}",
-                    f"{greeting(evaluator)}您还有 {len(units)} 条日志评价待审批。",
+                    f"🔔 日志评价提醒｜{date_cn(review_date)}",
+                    f"{greeting(evaluator)}您还有 {len(units)} 条日志评价待完成。",
                     "截止时间：今晚 22:30",
                 ]
             if self.web_base_url:
-                lines.append(f"审批入口：{self.web_base_url}")
+                lines.append(f"评价入口：{self.web_base_url}")
             message = "\n".join(lines)
             slot = "final" if final else "early"
             results.append(

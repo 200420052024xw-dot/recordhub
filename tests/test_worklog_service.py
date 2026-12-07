@@ -325,7 +325,8 @@ class TeamLeaderReportTests(unittest.TestCase):
         # 没有未交人员的部门不列出来。
         self.assertNotIn("空部门", reports[LEADER])
         self.assertNotIn("待评价", reports[LEADER])
-        self.assertIn("审批入口：https://w.jxselab.com", reports[LEADER])
+        self.assertIn("评价入口：https://w.jxselab.com", reports[LEADER])
+        self.assertNotIn("审批", reports[LEADER])
 
     def test_team_leader_report_lists_missing_people_per_department(self):
         reports, _ = send_daily_reports(
