@@ -18,7 +18,7 @@ from recordhub.internal.notification import (
 )
 from recordhub.internal.organization import Person
 from recordhub.internal.worklog.models import DailySnapshot, UnitStatus, WorkLog
-from recordhub.internal.worklog.rules import date_cn, greeting
+from recordhub.internal.worklog.rules import date_cn, greeting, pending_review_units
 from recordhub.internal.worklog.submission import submittable_departments
 
 # 企微文本消息上限 2048 字节（UTF-8）；日志原文在消息里限长，整体超限时撤掉原文保评价。
@@ -283,11 +283,7 @@ class WorklogReminderService:
         if snapshot is None:
             return {}
         grouped: dict[str, list] = defaultdict(list)
-        for unit in snapshot.evaluation_units.values():
-            if unit.status in {UnitStatus.WAITING_CONFIRMATION, UnitStatus.CONFIRMED}:
-                continue
-            if unit.status == UnitStatus.FAILED:
-                continue
+        for unit in pending_review_units(snapshot):
             grouped[unit.evaluator_id].append(unit)
         return grouped
 

@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from recordhub.external.persistence.file_state import FileStateStore
 from recordhub.internal.kernel import SHANGHAI
 from recordhub.internal.notification import DeliveryResult
-from recordhub.internal.organization import Department, Organization, Person
+from recordhub.internal.organization import Department, Membership, Organization, Person
 from recordhub.internal.organization.access import QueryTarget
 from recordhub.internal.prompt import GenerationOutcome
 from recordhub.internal.worklog import (
@@ -36,6 +36,13 @@ YESTERDAY = date(2026, 11, 10)
 class FixedClock:
     def now(self):
         return datetime(2026, 11, 11, 14, tzinfo=timezone.utc)
+
+
+class MorningClock:
+    """次日 08:00（上海）——日报真正发出的时刻，在 22:30 审核截止之前。"""
+
+    def now(self):
+        return datetime(2026, 11, 11, 0, 0, tzinfo=timezone.utc)
 
 
 class StaticOrganization:
@@ -190,9 +197,9 @@ def organization(minister_wecom_userid="wm"):
     )
 
 
-def build_service(root, people, notifications, logs=None):
+def build_service(root, people, notifications, logs=None, clock=None):
     return WorkLogReviewService(
-        clock=FixedClock(),
+        clock=clock or FixedClock(),
         organization=StaticOrganization(people),
         logs=FakeLogs([log()] if logs is None else logs),
         state=FileStateStore(root),
@@ -272,17 +279,81 @@ def two_group_organization():
     )
 
 
-def send_daily_reports(people, logs):
+def send_daily_reports(people, logs, web_base_url=""):
     """生成后发日报，返回 ({收件键: 消息正文}, 发送结果)。"""
     notifications = RecordingNotifications()
     with tempfile.TemporaryDirectory() as root:
-        service = build_service(root, people, notifications, logs=logs)
+        service = build_service(root, people, notifications, logs=logs, clock=MorningClock())
+        service.web_base_url = web_base_url
         service.start(TARGET)
         result = service.send_notifications(TARGET, "review")
     return {item.key: item.message for item in notifications.requests}, result["messages"]
 
 
 MINISTER = "2026-11-10:REVIEW:M1:minister"
+LEADER = "2026-11-10:DAILY_REPORT:L1"
+
+
+def team_leader_organization():
+    """带一位团队负责人的组织：负责人管部长，部长管骨干。"""
+    people = two_group_organization()
+    people.persons.append(
+        Person(person_id="L1", name="黄箐", role="团队负责人", org_office="团队负责人",
+               wecom_userid="wl1")
+    )
+    people.team_leader_id = "L1"
+    return people
+
+
+class TeamLeaderReportTests(unittest.TestCase):
+    def test_team_leader_receives_a_summary_of_every_department(self):
+        reports, messages = send_daily_reports(
+            team_leader_organization(), logs=[], web_base_url="https://w.jxselab.com"
+        )
+        self.assertIn(LEADER, reports)
+        self.assertIn("📋 全员日志日报｜11月10日", reports[LEADER])
+        self.assertIn("黄箐老师，以下为昨日全员日志提交情况。", reports[LEADER])
+        self.assertIn("应交 4 人｜实交 0 人", reports[LEADER])
+        self.assertNotIn("提交率", reports[LEADER])
+        self.assertIn("【各部门提交情况】", reports[LEADER])
+        self.assertIn("部门：应交 4 人｜实交 0 人", reports[LEADER])
+        self.assertIn("【待评价日志】", reports[LEADER])
+        self.assertIn("暂无", reports[LEADER])
+        self.assertIn("审批入口：https://w.jxselab.com", reports[LEADER])
+
+    def test_team_leader_report_lists_ministers_with_pending_reviews(self):
+        reports, _ = send_daily_reports(
+            team_leader_organization(), logs=[submitted("L-B2", "B2")]
+        )
+        self.assertIn("【待评价日志】\n部长：1 人（骨干乙）", reports[LEADER])
+
+    def test_team_leader_without_wecom_account_is_reported_not_sent(self):
+        people = team_leader_organization()
+        next(p for p in people.persons if p.person_id == "L1").wecom_userid = None
+        reports, messages = send_daily_reports(people, logs=[])
+        self.assertNotIn(LEADER, reports)
+        failed = {item["key"]: item for item in messages if item["status"] != "sent"}
+        self.assertIn(LEADER, failed)
+        self.assertEqual("missing_wecom_userid", failed[LEADER]["reason"])
+
+    def test_organization_without_team_leader_sends_nothing_extra(self):
+        reports, _ = send_daily_reports(two_group_organization(), logs=[])
+        self.assertEqual(
+            {MINISTER, "2026-11-10:REVIEW:B1:backbone", "2026-11-10:REVIEW:B2:backbone"},
+            set(reports),
+        )
+
+    def test_team_leader_who_is_also_an_evaluator_gets_one_message(self):
+        # 同一人既管部门又挂团队负责人时，不能收到两条。
+        people = team_leader_organization()
+        leader = next(p for p in people.persons if p.person_id == "L1")
+        leader.role = "部长"
+        leader.department_id = "D1"
+        leader.memberships = [Membership(department_id="D1", role="部长", primary=True)]
+        next(p for p in people.persons if p.person_id == "M1").wecom_userid = "wl1"
+        reports, _ = send_daily_reports(people, logs=[])
+        leader_messages = [key for key in reports if key.endswith(":L1")]
+        self.assertEqual(1, len(leader_messages))
 
 
 class DailyReportRecipientTests(unittest.TestCase):

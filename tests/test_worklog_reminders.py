@@ -217,10 +217,32 @@ class RemindUnsubmittedTests(unittest.TestCase):
 
 
 class MinisterRemindTests(unittest.TestCase):
+    def test_evaluator_is_reminded_while_awaiting_confirmation(self):
+        # 生产实况：01:00 跑完后，有人工评价人的单元都是 WAITING_CONFIRMATION
+        # （AI 已出、等人确认）。这就是「还等着这条评价」，必须提醒。
+        snapshot = snapshot_with_units([
+            unit("log1", "S1", "M1", "D1", status=UnitStatus.WAITING_CONFIRMATION),
+        ])
+        notifications = FakeNotifications()
+        service = build_service(notifications=notifications, snapshots=FakeSnapshots(snapshot))
+        service.minister_remind(REVIEW_DAY, final=False)
+        self.assertEqual(1, len(notifications.requests))
+        self.assertEqual("m1user", notifications.requests[0].receive_id)
+        self.assertIn("您还有 1 条日志评价待审批", notifications.requests[0].message)
+
+    def test_confirmed_units_are_not_reminded(self):
+        snapshot = snapshot_with_units([
+            unit("log1", "S1", "M1", "D1", status=UnitStatus.CONFIRMED),
+        ])
+        notifications = FakeNotifications()
+        service = build_service(notifications=notifications, snapshots=FakeSnapshots(snapshot))
+        service.minister_remind(REVIEW_DAY, final=False)
+        self.assertEqual([], notifications.requests)
+
     def test_only_evaluators_with_pending_units_are_reminded(self):
         snapshot = snapshot_with_units([
             unit("log1", "S1", "M1", "D1", status=UnitStatus.PENDING),    # M1 未审
-            unit("log2", "S2", "B1", "D1", status=UnitStatus.WAITING_CONFIRMATION),  # B1 已交待确认
+            unit("log2", "S2", "B1", "D1", status=UnitStatus.WAITING_CONFIRMATION),  # B1 待确认
             unit("log3", "S3", "M2", "D2", status=UnitStatus.PENDING),    # M2 未审
             unit("log4", "S1", "M2", "D2", status=UnitStatus.CONFIRMED),  # 已定稿，不算
         ])
@@ -229,7 +251,7 @@ class MinisterRemindTests(unittest.TestCase):
                                 snapshots=FakeSnapshots(snapshot))
         result = service.minister_remind(REVIEW_DAY, final=False)
         notified = {r.receive_id for r in notifications.requests}
-        self.assertEqual({"m1user", "m2user"}, notified)
+        self.assertEqual({"m1user", "m2user", "b1user"}, notified)
         m1_message = next(r.message for r in notifications.requests if r.receive_id == "m1user")
         self.assertIn("您还有 1 条日志评价待审批", m1_message)
         self.assertFalse(result["final"])

@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta
 
 from recordhub.internal.kernel import SHANGHAI
 from recordhub.internal.organization import Membership, Person
-from recordhub.internal.worklog.models import DailySnapshot, FinalEvaluation
+from recordhub.internal.worklog.models import DailySnapshot, FinalEvaluation, UnitStatus
 from recordhub.internal.worklog.snapshot import SnapshotBuilder
 
 
@@ -41,6 +41,19 @@ def deadline(target_date: date, clock: str) -> datetime | None:
         time(hour, minute),
         SHANGHAI,
     )
+
+
+def pending_review_units(snapshot: DailySnapshot) -> list:
+    """还等着人工评价的单元。
+
+    WAITING_CONFIRMATION 是「AI 已出、等人确认」——正是等人动手的状态；
+    CONFIRMED 已定稿；FAILED 的 AI 失败会在截止时自动定稿，不用人管。
+    """
+    return [
+        unit
+        for unit in snapshot.evaluation_units.values()
+        if unit.status not in {UnitStatus.CONFIRMED, UnitStatus.FAILED}
+    ]
 
 
 def evaluator_members(

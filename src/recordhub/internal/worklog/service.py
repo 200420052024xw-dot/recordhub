@@ -54,6 +54,7 @@ from recordhub.internal.worklog.rules import (
     evaluator_members,
     evaluator_scopes,
     greeting,
+    pending_review_units,
     review_day_datetime,
     timestamp_text,
 )
@@ -676,7 +677,7 @@ class WorkLogReviewService:
                 # 骨干由部长评，走部长版；基层由骨干评，走骨干版。
                 channel = "minister" if item.role == ROLE_BACKBONE else "backbone"
                 reports[evaluator_id][channel] = []
-        for unit in snapshot.evaluation_units.values():
+        for unit in pending_review_units(snapshot):
             table_name = evaluation_table_for(unit, snapshot.organization)
             channel = "minister" if table_name == "human_evaluations" else "backbone"
             reports.setdefault(unit.evaluator_id, {}).setdefault(channel, []).append(unit)
@@ -769,7 +770,69 @@ class WorkLogReviewService:
                         context,
                     )
                 )
+        results.extend(self._notify_team_leader(snapshot, context, notified=set(reports)))
         return results
+
+    def _notify_team_leader(
+        self,
+        snapshot: DailySnapshot,
+        context: DeliveryContext,
+        *,
+        notified: set[str],
+    ) -> list[DeliveryResult]:
+        """团队负责人收一条全员汇总：各部门的提交盘面 + 谁还有日志没评价。
+
+        负责人是唯一能看到全局的人；她自己名下没有应交成员，部长日报不会发给她。
+        """
+        organization = snapshot.organization
+        leader_id = organization.team_leader_id
+        if not leader_id or leader_id in notified:
+            return []
+        leader = organization.person_map().get(leader_id)
+        if leader is None:
+            return []
+        people = organization.person_map()
+        rows: list[str] = []
+        total_expected = total_submitted = 0
+        for department in sorted(organization.departments, key=lambda item: item.department_id):
+            if not department.active or not department.minister_id:
+                continue
+            expected_ids, missing_ids = _department_submission(snapshot, department.department_id)
+            submitted = len(expected_ids) - len(missing_ids)
+            total_expected += len(expected_ids)
+            total_submitted += submitted
+            if expected_ids:
+                rows.append(f"{department.name}：应交 {len(expected_ids)} 人｜实交 {submitted} 人")
+            else:
+                rows.append(f"{department.name}：无应交人员")
+        pending: dict[str, list[str]] = defaultdict(list)
+        for unit in pending_review_units(snapshot):
+            pending[unit.evaluator_id].append(people[unit.person_id].name)
+        pending_lines = [
+            f"{people[evaluator_id].name}：{len(names)} 人（{'、'.join(sorted(names))}）"
+            for evaluator_id, names in sorted(pending.items())
+        ]
+        lines = [
+            f"📋 全员日志日报｜{date_cn(snapshot.target_date)}",
+            f"{greeting(leader)}以下为昨日全员日志提交情况。",
+            f"应交 {total_expected} 人｜实交 {total_submitted} 人",
+            "【各部门提交情况】",
+            *rows,
+            "【待评价日志】",
+            *(pending_lines or ["暂无"]),
+        ]
+        if self.web_base_url:
+            lines.append(f"审批入口：{self.web_base_url}")
+        return [
+            self._send(
+                snapshot,
+                f"{snapshot.target_date}:DAILY_REPORT:{leader_id}",
+                leader,
+                "\n".join(lines),
+                "review",
+                context,
+            )
+        ]
 
     def _notify_documents(
         self,
