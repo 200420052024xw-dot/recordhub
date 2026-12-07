@@ -268,6 +268,7 @@ def build_application(
         policy=_worklog_policy(schedules, settings),
         sync_frozen_drafts=evaluation_store.sync_drafts,
         web_base_url=settings.web_base_url,
+        start_date=settings.start_date,
     )
     queries = WorkLogQueryService(
         clock=clock, organization=organization, logs=submission_store,
@@ -293,6 +294,7 @@ def build_application(
             clock=clock, organization=organization, inbox=submission_store,
             notifications=notifications, stats=stats_store, snapshots=state,
             web_base_url=settings.web_base_url,
+            start_date=settings.start_date,
         )
     application = Application(
         settings=settings,

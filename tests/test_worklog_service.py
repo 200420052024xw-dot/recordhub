@@ -279,12 +279,13 @@ def two_group_organization():
     )
 
 
-def send_daily_reports(people, logs, web_base_url=""):
+def send_daily_reports(people, logs, web_base_url="", start_date=None):
     """生成后发日报，返回 ({收件键: 消息正文}, 发送结果)。"""
     notifications = RecordingNotifications()
     with tempfile.TemporaryDirectory() as root:
         service = build_service(root, people, notifications, logs=logs, clock=MorningClock())
         service.web_base_url = web_base_url
+        service.start_date = start_date
         service.start(TARGET)
         result = service.send_notifications(TARGET, "review")
     return {item.key: item.message for item in notifications.requests}, result["messages"]
@@ -381,6 +382,13 @@ class TeamLeaderReportTests(unittest.TestCase):
 
 
 class DailyReportRecipientTests(unittest.TestCase):
+    def test_days_before_the_system_start_send_no_report(self):
+        # 系统正式启用日之前不出日报：上线前一天不该告诉所有人「昨天应交 153 实交 1」。
+        reports, messages = send_daily_reports(
+            two_group_organization(), logs=[], start_date=date(2026, 11, 11)
+        )
+        self.assertEqual({}, reports)
+        self.assertEqual([], messages)
     def test_leaders_receive_the_report_even_when_nobody_submitted(self):
         # 有下级就该收到昨日盘面：一个都没交，更要让部长、骨干看到名单去催。
         reports, messages = send_daily_reports(two_group_organization(), logs=[])

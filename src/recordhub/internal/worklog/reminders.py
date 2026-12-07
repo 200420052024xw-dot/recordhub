@@ -90,6 +90,7 @@ class WorklogReminderService:
         stats: ReminderStats,
         snapshots: ReminderSnapshots,
         web_base_url: str = "",
+        start_date: date | None = None,
     ) -> None:
         self.clock = clock
         self.organization = organization
@@ -98,6 +99,8 @@ class WorklogReminderService:
         self.stats = stats
         self.snapshots = snapshots
         self.web_base_url = web_base_url.rstrip("/")
+        # 系统正式启用日：这天之前不提醒，启用日之前的日子不算正式工作日。
+        self.start_date = start_date
 
     # ------------------------------------------------------------- 成员提醒
 
@@ -108,6 +111,17 @@ class WorklogReminderService:
         只要还有一个应交部门没交，就提醒本人一次并点名缺交部门。
         """
         organization = self.organization.get()
+        if self.start_date and target_date < self.start_date:
+            # 系统正式启用日之前不提醒：那几天不是正式工作日。
+            return {
+                "workflow": "worklog",
+                "action": "remind_unsubmitted",
+                "target_date": target_date.isoformat(),
+                "kind": kind,
+                "status": "before_system_start",
+                "missing": 0,
+                "messages": [],
+            }
         covered: dict[str, set[str]] = defaultdict(set)
         for item in self.inbox.pending(target_date).values():
             if item.person_id and item.department_id:

@@ -123,7 +123,8 @@ def snapshot_with_units(units: list[LogEvaluationState]) -> DailySnapshot:
     )
 
 
-def build_service(*, notifications=None, inbox=None, snapshots=None, organization=None):
+def build_service(*, notifications=None, inbox=None, snapshots=None, organization=None,
+                  start_date=None):
     clock = MagicMock()
     clock.now.return_value = NOW
     directory = MagicMock(
@@ -135,10 +136,24 @@ def build_service(*, notifications=None, inbox=None, snapshots=None, organizatio
         notifications=notifications or FakeNotifications(),
         stats=FakeStats(), snapshots=snapshots or FakeSnapshots(None),
         web_base_url="https://w.jxselab.com/recordhub",
+        start_date=start_date,
     )
 
 
 class RemindUnsubmittedTests(unittest.TestCase):
+    def test_days_before_the_system_start_are_not_reminded(self):
+        # 系统正式启用日之前不是正式工作日：不提醒，否则上线前一天会先敲一次门。
+        inbox = MagicMock()
+        inbox.pending.return_value = {}
+        inbox.logs_for_date.return_value = ([], {})
+        notifications = FakeNotifications()
+        service = build_service(notifications=notifications, inbox=inbox,
+                                organization=build_organization(),
+                                start_date=date(2026, 12, 8))
+        result = service.remind_unsubmitted(date(2026, 12, 7), kind="t2200")
+        self.assertEqual([], notifications.requests)
+        self.assertEqual("before_system_start", result["status"])
+
     def test_only_missing_members_are_reminded_and_stats_snapshot_is_taken(self):
         inbox = MagicMock()
         inbox.pending.return_value = {"S1:D1": submission("S1", "D1", "学生甲")}

@@ -84,6 +84,7 @@ class WorkLogReviewService:
         policy: WorkLogPolicy,
         sync_frozen_drafts: Callable[[DailySnapshot], None] | None = None,
         web_base_url: str = "",
+        start_date: date | None = None,
     ) -> None:
         self.clock = clock
         self.organization = organization
@@ -101,6 +102,8 @@ class WorkLogReviewService:
         self.policy = policy
         self.sync_frozen_drafts = sync_frozen_drafts
         self.web_base_url = web_base_url.rstrip("/")
+        # 系统正式启用日：这天之前不出日报，启用日之前的日子不算正式工作日。
+        self.start_date = start_date
 
     def start(self, target_date: date) -> WorkLogRun:
         run = self.state.get_or_create_run(target_date)
@@ -635,6 +638,14 @@ class WorkLogReviewService:
             target_date=target_date,
         )
         results: list[DeliveryResult] = []
+        if self.start_date and target_date < self.start_date:
+            # 系统正式启用日之前不出日报：那几天不是正式工作日。
+            return {
+                "workflow": "worklog",
+                "target_date": target_date.isoformat(),
+                "status": "before_system_start",
+                "messages": [],
+            }
         if message_type in {"all", "review"}:
             if snapshot.evaluations_published:
                 results.extend(self._notify_evaluators(snapshot, context))
