@@ -296,12 +296,16 @@ LEADER_PENDING = "2026-11-10:EVAL_PENDING:L1"
 
 
 def team_leader_organization():
-    """带一位团队负责人的组织：负责人管部长，部长管骨干。"""
+    """带一位团队负责人的组织：负责人管部长，部长管骨干；另有一个无人可交的部门。"""
     people = two_group_organization()
     people.persons.append(
         Person(person_id="L1", name="黄箐", role="团队负责人", org_office="团队负责人",
                wecom_userid="wl1")
     )
+    people.persons.append(
+        Person(person_id="M2", name="空部长", role="部长", department_id="D2", wecom_userid="wm2")
+    )
+    people.departments.append(Department(department_id="D2", name="空部门", minister_id="M2"))
     people.team_leader_id = "L1"
     return people
 
@@ -318,6 +322,8 @@ class TeamLeaderReportTests(unittest.TestCase):
         self.assertIn("未交 4 人｜提交率 0%", reports[LEADER])
         self.assertIn("【各部门未交人数】", reports[LEADER])
         self.assertIn("部门：4 人", reports[LEADER])
+        # 没有未交人员的部门不列出来。
+        self.assertNotIn("空部门", reports[LEADER])
         self.assertNotIn("待评价", reports[LEADER])
         self.assertIn("审批入口：https://w.jxselab.com", reports[LEADER])
 

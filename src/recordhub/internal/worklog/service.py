@@ -801,7 +801,9 @@ class WorkLogReviewService:
             submitted = len(expected_ids) - len(missing_ids)
             total_expected += len(expected_ids)
             total_submitted += submitted
-            rows.append(f"{department.name}：{len(missing_ids)} 人")
+            if missing_ids:
+                # 没有未交人员的部门不列。
+                rows.append(f"{department.name}：{len(missing_ids)} 人")
         pending: dict[str, list[str]] = defaultdict(list)
         for unit in pending_review_units(snapshot):
             pending[unit.evaluator_id].append(people[unit.person_id].name)
