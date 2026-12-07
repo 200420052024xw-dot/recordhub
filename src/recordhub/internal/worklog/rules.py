@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
 from recordhub.internal.kernel import SHANGHAI
-from recordhub.internal.organization import Person
+from recordhub.internal.organization import Membership, Person
 from recordhub.internal.worklog.models import DailySnapshot, FinalEvaluation
 from recordhub.internal.worklog.snapshot import SnapshotBuilder
 
@@ -43,15 +43,17 @@ def deadline(target_date: date, clock: str) -> datetime | None:
     )
 
 
-def evaluator_scopes(
+def evaluator_members(
     snapshot: DailySnapshot,
-) -> dict[str, tuple[list[str], list[str]]]:
+) -> dict[str, dict[tuple[str, str], Membership]]:
+    """评价人 → 名下应交成员 {(成员编号, 部门编号): 任职}，只含有效的直属评价关系。
+
+    只看组织关系，不看当天有没有人交：日报的收件人以它为准。
+    """
     organization = snapshot.organization
     people = organization.person_map()
-    departments = organization.department_map()
     roles = SnapshotBuilder.roles
-    expected: dict[str, dict[str, str]] = defaultdict(dict)
-    missing: dict[str, dict[str, str]] = defaultdict(dict)
+    members: dict[str, dict[tuple[str, str], Membership]] = defaultdict(dict)
     for person in organization.persons:
         if not person.active:
             continue
@@ -74,23 +76,30 @@ def evaluator_scopes(
                 or leader_membership.role != roles[membership.role]
             ):
                 continue
-            department = departments.get(membership.department_id)
+            members[leader.person_id][(person.person_id, membership.department_id)] = membership
+    return dict(members)
+
+
+def evaluator_scopes(
+    snapshot: DailySnapshot,
+) -> dict[str, tuple[list[str], list[str]]]:
+    organization = snapshot.organization
+    people = organization.person_map()
+    departments = organization.department_map()
+    scopes: dict[str, tuple[list[str], list[str]]] = {}
+    for evaluator_id, items in evaluator_members(snapshot).items():
+        expected: list[str] = []
+        missing: list[str] = []
+        for person_id, department_id in sorted(items):
+            person = people[person_id]
+            department = departments.get(department_id)
             label = f"{department.name}·{person.name}" if department else person.name
-            key = (person.person_id, membership.department_id)
-            expected[leader.person_id][key] = label
-            status = snapshot.submission_status.get(person.person_id)
-            submitted_here = status is not None and (
-                membership.department_id in status.department_ids
-            )
-            if not submitted_here:
-                missing[leader.person_id][key] = label
-    return {
-        evaluator_id: (
-            [items[key] for key in sorted(items)],
-            [missing[evaluator_id][key] for key in sorted(missing[evaluator_id])],
-        )
-        for evaluator_id, items in expected.items()
-    }
+            expected.append(label)
+            status = snapshot.submission_status.get(person_id)
+            if status is None or department_id not in status.department_ids:
+                missing.append(label)
+        scopes[evaluator_id] = (expected, missing)
+    return scopes
 
 
 @dataclass(frozen=True, slots=True)

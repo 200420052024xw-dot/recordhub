@@ -14,7 +14,7 @@ from recordhub.internal.notification import (
     NotificationRequest,
     NotificationSender,
 )
-from recordhub.internal.organization import OrganizationDirectory
+from recordhub.internal.organization import Membership, OrganizationDirectory
 from recordhub.internal.prompt import (
     GenerationError,
     GenerationRequest,
@@ -25,6 +25,7 @@ from recordhub.internal.prompt import (
 from recordhub.internal.worklog.models import (
     CloudObject,
     DailySnapshot,
+    LogEvaluationState,
     LogPromptInput,
     LogPromptOutput,
     UnitStatus,
@@ -50,6 +51,7 @@ from recordhub.internal.worklog.rules import (
     choose_latest_human_evaluations,
     date_cn,
     deadline,
+    evaluator_members,
     evaluator_scopes,
     greeting,
     review_day_datetime,
@@ -57,6 +59,7 @@ from recordhub.internal.worklog.rules import (
 )
 from recordhub.internal.organization.rules import ROLE_BACKBONE, ROLE_BASIC
 from recordhub.internal.worklog.snapshot import SnapshotBuilder
+from recordhub.internal.worklog.submission import submittable_departments
 from recordhub.internal.worklog.units import evaluation_table_for
 
 
@@ -664,35 +667,33 @@ class WorkLogReviewService:
     ) -> list[DeliveryResult]:
         people = snapshot.organization.person_map()
         scopes = evaluator_scopes(snapshot)
-        groups: dict[tuple[str, str], list] = defaultdict(list)
+        # 收件人按「名下有没有应交成员」定，不按当天有没有人交：一个没交的部长、骨干
+        # 更要看到盘面去催。已交的日志只用来填「待评价」那一段。
+        members = evaluator_members(snapshot)
+        reports: dict[str, dict[str, list]] = {evaluator_id: {} for evaluator_id in members}
+        for evaluator_id, items in members.items():
+            for item in items.values():
+                # 骨干由部长评，走部长版；基层由骨干评，走骨干版。
+                channel = "minister" if item.role == ROLE_BACKBONE else "backbone"
+                reports[evaluator_id][channel] = []
         for unit in snapshot.evaluation_units.values():
-            groups[(unit.evaluator_id, evaluation_table_for(unit, snapshot.organization))].append(
-                unit
-            )
+            table_name = evaluation_table_for(unit, snapshot.organization)
+            channel = "minister" if table_name == "human_evaluations" else "backbone"
+            reports.setdefault(unit.evaluator_id, {}).setdefault(channel, []).append(unit)
         results: list[DeliveryResult] = []
-        for evaluator_id, progress in snapshot.evaluators.items():
-            evaluator_groups = {
-                table: units
-                for (owner, table), units in groups.items()
-                if owner == evaluator_id
-            }
-            if not evaluator_groups:
-                progress.closed = True
-                continue
+        for evaluator_id, channels in sorted(reports.items()):
             evaluator = people[evaluator_id]
-            for table_name, units in sorted(evaluator_groups.items()):
-                channel = "minister" if table_name == "human_evaluations" else "backbone"
+            expected, missing = scopes.get(evaluator_id, ([], []))
+            missing_names = [name.split("·")[-1] for name in missing]
+            for channel in ("minister", "backbone"):
+                if channel not in channels:
+                    continue
+                units = channels[channel]
                 key = f"{snapshot.target_date}:REVIEW:{evaluator_id}:{channel}"
-                expected, missing = scopes.get(evaluator_id, ([], []))
-                missing_names = [name.split("·")[-1] for name in missing]
-                scope = "骨干" if table_name == "human_evaluations" else "成员"
                 if channel == "minister":
-                    # 部长看整个部门的提交盘面（独立晨报已撤销）；未交按分管骨干分组列出。
-                    departments = snapshot.organization.department_map()
-                    department_id = (units[0].department_ids or [""])[0]
-                    expected_ids, missing_ids = _department_submission(
-                        snapshot, department_id, people
-                    )
+                    # 部长看整个部门的提交盘面；未交按分管骨干分组列出。
+                    department_id = _minister_department(units, members.get(evaluator_id, {}))
+                    expected_ids, missing_ids = _department_submission(snapshot, department_id)
                     backbone_groups: dict[str, list[str]] = defaultdict(list)
                     unassigned: list[str] = []
                     for pid in missing_ids:
@@ -707,7 +708,7 @@ class WorkLogReviewService:
                         else:
                             unassigned.append(pid)
                     submitted_count = len(expected_ids) - len(missing_ids)
-                    rate = f"{submitted_count / len(expected_ids) * 100:.1f}%".rstrip("0").rstrip(".") if expected_ids else "0%"
+                    rate = _submission_rate(submitted_count, len(expected_ids))
                     pending_reviewers = sorted(people[u.person_id].name for u in units)
                     lines = [
                         f"📋 部门日志日报｜{date_cn(snapshot.target_date)}",
@@ -730,14 +731,13 @@ class WorkLogReviewService:
                             f"未分配骨干（{len(unassigned)}人）："
                             + "、".join(people[pid].name for pid in unassigned)
                         )
-                    lines.append("请完成日志评价，并督促未交人员。")
                 else:
                     # 骨干只看自己名下基层的情况。
                     expected_ids = expected
                     missing_ids = missing_names
                     submitted_ids = [name for name in expected if name.split("·")[-1] not in missing_ids]
                     submitted_count = len(submitted_ids)
-                    rate = f"{submitted_count / len(expected_ids) * 100:.1f}%".rstrip("0").rstrip(".") if expected_ids else "0%"
+                    rate = _submission_rate(submitted_count, len(expected_ids))
                     pending_logs = sorted(submitted_ids)
                     lines = [
                         f"📋 小组日志日报｜{date_cn(snapshot.target_date)}",
@@ -767,7 +767,6 @@ class WorkLogReviewService:
                         context,
                     )
                 )
-        self.state.save_snapshot(snapshot)
         return results
 
     def _notify_documents(
@@ -866,3 +865,44 @@ class WorkLogReviewService:
             state.retry_after = None
         self.state.save_snapshot(snapshot)
         return sorted(due)
+
+
+def _minister_department(
+    units: list[LogEvaluationState],
+    members: dict[tuple[str, str], Membership],
+) -> str:
+    """部长版看一个部门的盘面：有已交日志就取日志所在部门，没人交就取名下有骨干的第一个部门。"""
+    if units:
+        return (units[0].department_ids or [""])[0]
+    departments = sorted(
+        department_id
+        for (_person_id, department_id), item in members.items()
+        if item.role == ROLE_BACKBONE
+    )
+    return departments[0]
+
+
+def _department_submission(
+    snapshot: DailySnapshot,
+    department_id: str,
+) -> tuple[list[str], list[str]]:
+    """部门盘面的应交与未交名单：应交是在该部门担任基层或骨干的在编成员。"""
+    organization = snapshot.organization
+    expected_ids = [
+        person.person_id
+        for person, _membership in organization.members_in_department(department_id)
+        if department_id in submittable_departments(person, organization)
+    ]
+    missing_ids = []
+    for person_id in expected_ids:
+        status = snapshot.submission_status.get(person_id)
+        if status is None or department_id not in status.department_ids:
+            missing_ids.append(person_id)
+    return expected_ids, missing_ids
+
+
+def _submission_rate(submitted: int, expected: int) -> str:
+    """提交率：整数百分比不带小数，如「25%」「2.6%」。"""
+    if not expected:
+        return "0%"
+    return f"{submitted / expected * 100:.1f}".rstrip("0").rstrip(".") + "%"

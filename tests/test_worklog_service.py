@@ -190,11 +190,11 @@ def organization(minister_wecom_userid="wm"):
     )
 
 
-def build_service(root, people, notifications):
+def build_service(root, people, notifications, logs=None):
     return WorkLogReviewService(
         clock=FixedClock(),
         organization=StaticOrganization(people),
-        logs=FakeLogs([log()]),
+        logs=FakeLogs([log()] if logs is None else logs),
         state=FileStateStore(root),
         evaluations=FakeEvaluations(),
         roster=FakeRoster(),
@@ -230,12 +230,106 @@ class NotificationAddressTests(unittest.TestCase):
             service = build_service(root, organization(), notifications)
             service.start(TARGET)
             result = service.send_notifications(TARGET, "review")
-        self.assertEqual(["sent"], [item["status"] for item in result["messages"]])
-        self.assertEqual(["2026-11-10:REVIEW:B1:backbone"], [item.key for item in notifications.requests])
+        # 骨干 B1 有基层的日志要评；部长 M1 名下骨干 B1 没交，也收日报看盘面。
+        self.assertEqual(["sent", "sent"], [item["status"] for item in result["messages"]])
+        self.assertEqual(
+            ["2026-11-10:REVIEW:B1:backbone", "2026-11-10:REVIEW:M1:minister"],
+            [item.key for item in notifications.requests],
+        )
         self.assertEqual(
             ("default", "wb"),
             (notifications.requests[0].receive_account, notifications.requests[0].receive_id),
         )
+
+
+def submitted(log_id, person_id):
+    return WorkLog(
+        log_id=log_id,
+        submitted_at=datetime(2026, 11, 10, 4, tzinfo=timezone.utc),
+        person_id=person_id,
+        progress="进展",
+        difficulties="困难",
+        reflection="反思",
+    )
+
+
+def two_group_organization():
+    """部长 M1 带两名骨干；B1、B2 各带一名基层，全部在 D1。"""
+    return Organization(
+        persons=[
+            Person(person_id="M1", name="部长", role="部长", department_id="D1", wecom_userid="wm"),
+            Person(person_id="B1", name="骨干甲", role="骨干学生", department_id="D1",
+                   leader_id="M1", wecom_userid="wb1"),
+            Person(person_id="B2", name="骨干乙", role="骨干学生", department_id="D1",
+                   leader_id="M1", wecom_userid="wb2"),
+            Person(person_id="J1", name="基层甲", role="基层学生", department_id="D1",
+                   leader_id="B1", wecom_userid="wj1"),
+            Person(person_id="J2", name="基层乙", role="基层学生", department_id="D1",
+                   leader_id="B2", wecom_userid="wj2"),
+        ],
+        departments=[Department(department_id="D1", name="部门", minister_id="M1")],
+        team_leader_id="M1",
+    )
+
+
+def send_daily_reports(people, logs):
+    """生成后发日报，返回 ({收件键: 消息正文}, 发送结果)。"""
+    notifications = RecordingNotifications()
+    with tempfile.TemporaryDirectory() as root:
+        service = build_service(root, people, notifications, logs=logs)
+        service.start(TARGET)
+        result = service.send_notifications(TARGET, "review")
+    return {item.key: item.message for item in notifications.requests}, result["messages"]
+
+
+MINISTER = "2026-11-10:REVIEW:M1:minister"
+
+
+class DailyReportRecipientTests(unittest.TestCase):
+    def test_leaders_receive_the_report_even_when_nobody_submitted(self):
+        # 有下级就该收到昨日盘面：一个都没交，更要让部长、骨干看到名单去催。
+        reports, messages = send_daily_reports(two_group_organization(), logs=[])
+        self.assertEqual(
+            {MINISTER, "2026-11-10:REVIEW:B1:backbone", "2026-11-10:REVIEW:B2:backbone"},
+            set(reports),
+        )
+        self.assertEqual(["sent"] * 3, [item["status"] for item in messages])
+        self.assertIn("应交 4 人｜实交 0 人", reports[MINISTER])
+        self.assertIn("未交 4 人｜提交率 0%", reports[MINISTER])
+        self.assertIn("【待评价骨干 · 0人】\n暂无", reports[MINISTER])
+        self.assertIn("应交 1 人｜实交 0 人", reports["2026-11-10:REVIEW:B1:backbone"])
+        self.assertIn("基层甲", reports["2026-11-10:REVIEW:B1:backbone"])
+
+    def test_minister_report_shows_whole_department_submission(self):
+        reports, _ = send_daily_reports(two_group_organization(), logs=[submitted("L-B2", "B2")])
+        self.assertIn("应交 4 人｜实交 1 人", reports[MINISTER])
+        self.assertIn("未交 3 人｜提交率 25%", reports[MINISTER])
+        self.assertIn("【待评价骨干 · 1人】\n骨干乙", reports[MINISTER])
+        # 骨干乙自己交了，但他名下的基层乙没交：骨干版照发。
+        self.assertIn("应交 1 人｜实交 0 人", reports["2026-11-10:REVIEW:B2:backbone"])
+
+    def test_minister_report_ends_with_one_call_to_action(self):
+        reports, _ = send_daily_reports(two_group_organization(), logs=[])
+        self.assertEqual(1, reports[MINISTER].count("请完成日志评价，并督促未交人员。"))
+
+    def test_backbone_without_subordinates_receives_no_report(self):
+        # 名下没有应交成员的骨干不收日报，哪怕自己交了日志。
+        people = two_group_organization()
+        people.persons = [person for person in people.persons if person.person_id != "J1"]
+        reports, _ = send_daily_reports(people, logs=[submitted("L-B1", "B1")])
+        self.assertEqual(
+            {MINISTER, "2026-11-10:REVIEW:B2:backbone"},
+            set(reports),
+        )
+
+    def test_leader_without_wecom_userid_does_not_stop_other_reports(self):
+        people = two_group_organization()
+        next(person for person in people.persons if person.person_id == "B1").wecom_userid = None
+        reports, messages = send_daily_reports(people, logs=[])
+        self.assertEqual({MINISTER, "2026-11-10:REVIEW:B2:backbone"}, set(reports))
+        failed = {item["key"]: item for item in messages if item["status"] != "sent"}
+        self.assertEqual(["2026-11-10:REVIEW:B1:backbone"], list(failed))
+        self.assertEqual("missing_wecom_userid", failed["2026-11-10:REVIEW:B1:backbone"]["reason"])
 
 class FakeQueryLogs:
     """按提交日过滤的日志仓库假件。"""

@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 
 from recordhub.internal.organization import Department, Membership, Organization, Person
 from recordhub.internal.worklog import WorkLog
-from recordhub.internal.worklog.rules import evaluator_scopes
+from recordhub.internal.worklog.rules import evaluator_members, evaluator_scopes
 from recordhub.internal.worklog.snapshot import SnapshotBuilder
 
 
@@ -87,6 +87,19 @@ class EvaluatorScopesTests(unittest.TestCase):
         scopes = evaluator_scopes(snapshot)
         self.assertEqual(set(scopes), {"M1", "B1"})
         self.assertEqual(scopes["B1"], (["李梦成部门·徐婉婷"], []))
+
+    def test_members_are_listed_even_when_nobody_in_the_group_submitted(self):
+        # 收件人只看组织关系：B2 整组没人交，也在名下成员表里。
+        members = evaluator_members(build_snapshot(make_org(), ["J1"]))
+        self.assertEqual({"M1", "B1", "B2"}, set(members))
+        self.assertEqual(
+            {("B1", "D1"): "骨干学生", ("B2", "D1"): "骨干学生"},
+            {key: item.role for key, item in members["M1"].items()},
+        )
+        self.assertEqual(
+            {("J3", "D1"): "基层学生"},
+            {key: item.role for key, item in members["B2"].items()},
+        )
 
 
 if __name__ == "__main__":
