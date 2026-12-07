@@ -1,6 +1,8 @@
 apscheduler==3.11.3
+certifi==2026.07.22
 fastapi==0.142.2
 pydantic==2.13.5
+pymysql==1.2.4
 tzdata==2026.5
 uvicorn==0.54.0
 websockets==15.0.1
