@@ -292,6 +292,7 @@ def send_daily_reports(people, logs, web_base_url=""):
 
 MINISTER = "2026-11-10:REVIEW:M1:minister"
 LEADER = "2026-11-10:DAILY_REPORT:L1"
+LEADER_PENDING = "2026-11-10:EVAL_PENDING:L1"
 
 
 def team_leader_organization():
@@ -314,18 +315,34 @@ class TeamLeaderReportTests(unittest.TestCase):
         self.assertIn("📋 全员日志日报｜11月10日", reports[LEADER])
         self.assertIn("黄箐老师，以下为昨日全员日志提交情况。", reports[LEADER])
         self.assertIn("应交 4 人｜实交 0 人", reports[LEADER])
-        self.assertNotIn("提交率", reports[LEADER])
-        self.assertIn("【各部门提交情况】", reports[LEADER])
-        self.assertIn("部门：应交 4 人｜实交 0 人", reports[LEADER])
-        self.assertIn("【待评价日志】", reports[LEADER])
-        self.assertIn("暂无", reports[LEADER])
+        self.assertIn("未交 4 人｜提交率 0%", reports[LEADER])
+        self.assertIn("【各部门未交人数】", reports[LEADER])
+        self.assertIn("部门：4 人", reports[LEADER])
+        self.assertNotIn("待评价", reports[LEADER])
         self.assertIn("审批入口：https://w.jxselab.com", reports[LEADER])
 
-    def test_team_leader_report_lists_ministers_with_pending_reviews(self):
+    def test_team_leader_report_lists_missing_people_per_department(self):
         reports, _ = send_daily_reports(
             team_leader_organization(), logs=[submitted("L-B2", "B2")]
         )
-        self.assertIn("【待评价日志】\n部长：1 人（骨干乙）", reports[LEADER])
+        # 实交 1 人、未交 3 人，按部门只说没交多少人。
+        self.assertIn("应交 4 人｜实交 1 人", reports[LEADER])
+        self.assertIn("未交 3 人｜提交率 25%", reports[LEADER])
+        self.assertIn("部门：3 人", reports[LEADER])
+
+    def test_team_leader_gets_a_separate_pending_reviews_notice(self):
+        reports, _ = send_daily_reports(
+            team_leader_organization(), logs=[submitted("L-B2", "B2")]
+        )
+        self.assertIn(LEADER_PENDING, reports)
+        self.assertEqual(
+            "⚠️ 日志评价待办｜11月10日\n黄箐老师，以下部长未完成今日日志评价：部长",
+            reports[LEADER_PENDING],
+        )
+
+    def test_no_pending_reviews_means_no_pending_notice(self):
+        reports, _ = send_daily_reports(team_leader_organization(), logs=[])
+        self.assertNotIn(LEADER_PENDING, reports)
 
     def test_team_leader_without_wecom_account_is_reported_not_sent(self):
         people = team_leader_organization()

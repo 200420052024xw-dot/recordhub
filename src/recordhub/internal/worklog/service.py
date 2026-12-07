@@ -780,7 +780,7 @@ class WorkLogReviewService:
         *,
         notified: set[str],
     ) -> list[DeliveryResult]:
-        """团队负责人收一条全员汇总：各部门的提交盘面 + 谁还有日志没评价。
+        """团队负责人收两条消息：各部门的未交盘面、还没完成评价的部长。
 
         负责人是唯一能看到全局的人；她自己名下没有应交成员，部长日报不会发给她。
         """
@@ -801,29 +801,22 @@ class WorkLogReviewService:
             submitted = len(expected_ids) - len(missing_ids)
             total_expected += len(expected_ids)
             total_submitted += submitted
-            if expected_ids:
-                rows.append(f"{department.name}：应交 {len(expected_ids)} 人｜实交 {submitted} 人")
-            else:
-                rows.append(f"{department.name}：无应交人员")
+            rows.append(f"{department.name}：{len(missing_ids)} 人")
         pending: dict[str, list[str]] = defaultdict(list)
         for unit in pending_review_units(snapshot):
             pending[unit.evaluator_id].append(people[unit.person_id].name)
-        pending_lines = [
-            f"{people[evaluator_id].name}：{len(names)} 人（{'、'.join(sorted(names))}）"
-            for evaluator_id, names in sorted(pending.items())
-        ]
+        rate = _submission_rate(total_submitted, total_expected)
         lines = [
             f"📋 全员日志日报｜{date_cn(snapshot.target_date)}",
             f"{greeting(leader)}以下为昨日全员日志提交情况。",
             f"应交 {total_expected} 人｜实交 {total_submitted} 人",
-            "【各部门提交情况】",
+            f"未交 {total_expected - total_submitted} 人｜提交率 {rate}",
+            "【各部门未交人数】",
             *rows,
-            "【待评价日志】",
-            *(pending_lines or ["暂无"]),
         ]
         if self.web_base_url:
             lines.append(f"审批入口：{self.web_base_url}")
-        return [
+        results = [
             self._send(
                 snapshot,
                 f"{snapshot.target_date}:DAILY_REPORT:{leader_id}",
@@ -833,6 +826,25 @@ class WorkLogReviewService:
                 context,
             )
         ]
+        # 评价待办单独一条：负责人要知道该催哪位部长。
+        pending_ministers = [
+            people[evaluator_id].name
+            for evaluator_id in sorted(pending)
+            if people[evaluator_id].membership_list()
+        ]
+        if pending_ministers:
+            results.append(
+                self._send(
+                    snapshot,
+                    f"{snapshot.target_date}:EVAL_PENDING:{leader_id}",
+                    leader,
+                    f"⚠️ 日志评价待办｜{date_cn(snapshot.target_date)}\n"
+                    f"{greeting(leader)}以下部长未完成今日日志评价：{'、'.join(pending_ministers)}",
+                    "review",
+                    context,
+                )
+            )
+        return results
 
     def _notify_documents(
         self,
@@ -964,3 +976,10 @@ def _department_submission(
         if status is None or department_id not in status.department_ids:
             missing_ids.append(person_id)
     return expected_ids, missing_ids
+
+
+def _submission_rate(submitted: int, expected: int) -> str:
+    """提交率：整数百分比不带小数，如「25%」「2.6%」。"""
+    if not expected:
+        return "0%"
+    return f"{submitted / expected * 100:.1f}".rstrip("0").rstrip(".") + "%"
