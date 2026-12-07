@@ -96,11 +96,14 @@ class WorkLogQueryService:
         organization: OrganizationDirectory,
         logs: WorkLogRepository,
         snapshots: SnapshotSource,
+        start_date: date | None = None,
     ) -> None:
         self.clock = clock
         self.organization = organization
         self.logs = logs
         self.snapshots = snapshots
+        # 系统正式启用日：「所有时间」从这天算，之前的日子不算应交。
+        self.start_date = start_date
 
     def query(self, request: QueryWorkLogs) -> dict[str, object]:
         organization = self.organization.get()
@@ -108,6 +111,7 @@ class WorkLogQueryService:
         if person is None or not person.active:
             return {"code": "NO_PERSON", "person_id": request.person_id}
         today = self.clock.now().astimezone(SHANGHAI).date()
+        all_time = (request.range.shortcut or "").strip() == "all"
         try:
             start, end = resolve_window(request.range, today=today)
         except ValueError as exc:
@@ -118,6 +122,43 @@ class WorkLogQueryService:
         except ValueError as exc:
             return {"code": str(exc), "person_id": person.person_id}
         logs, _ = self.logs.logs_in_window(start, end, organization)
+        if all_time:
+            # 「所有时间」不是从 2000 年算起：系统启用日之前没有应交义务。
+            # 配了启用日就用它，没配就退回数据里最早的一条记录。
+            first = min(
+                (
+                    log.submitted_at.astimezone(SHANGHAI).date()
+                    for log in logs
+                    if log.person_id in target_ids
+                ),
+                default=None,
+            )
+            if self.start_date is not None:
+                start = self.start_date
+            elif first is not None:
+                start = first
+            else:
+                start = today
+            if start > today:
+                # 启用日还没到：没有应交的区间。
+                return self._respond(
+                    start,
+                    today,
+                    {
+                        "persons": len(target_ids),
+                        "days": 0,
+                        "submitted": 0,
+                        "missing": 0,
+                    },
+                    self._roster(organization, target_ids),
+                    [],
+                    request,
+                )
+            logs = [
+                log
+                for log in logs
+                if log.submitted_at.astimezone(SHANGHAI).date() >= start
+            ]
         # 只为真正有提交的日期取快照：全量窗口下逐日合成快照不可接受。
         snapshots: dict[date, DailySnapshot] = {}
         for day in sorted({log.submitted_at.astimezone(SHANGHAI).date() for log in logs}):

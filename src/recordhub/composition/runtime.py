@@ -271,7 +271,7 @@ def build_application(
     )
     queries = WorkLogQueryService(
         clock=clock, organization=organization, logs=submission_store,
-        snapshots=snapshots,
+        snapshots=snapshots, start_date=settings.start_date,
     )
     reviews = WorkLogReviewService(
         clock=clock, organization=organization, snapshots=state, inbox=None,

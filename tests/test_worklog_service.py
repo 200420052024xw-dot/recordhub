@@ -554,12 +554,13 @@ def query_organization():
     )
 
 
-def build_query_service(*, logs=(), snapshots=None, organization=None):
+def build_query_service(*, logs=(), snapshots=None, organization=None, start_date=None):
     return WorkLogQueryService(
         clock=FixedClock(),
         organization=StaticOrganization(organization or query_organization()),
         logs=FakeQueryLogs(logs),
         snapshots=FakeQuerySnapshots(snapshots),
+        start_date=start_date,
     )
 
 
@@ -586,14 +587,81 @@ class WorkLogQueryServiceTests(unittest.TestCase):
         self.assertEqual("OK", result["code"])
         self.assertEqual({"from": "2026-09-12", "to": "2026-11-11"}, result["range"])
 
-    def test_shortcut_all_covers_history(self):
-        service = build_query_service()
+    def test_shortcut_all_starts_at_the_configured_system_start(self):
+        # 系统正式启用日之前不算「应交」：2026-11-01 起算，11-11 查就是 11 天。
+        service = build_query_service(
+            logs=[submitted_log("L-a", date(2026, 11, 3))],
+            start_date=date(2026, 11, 1),
+        )
         result = service.query(
-            QueryWorkLogs(person_id="M1", range=DateRange(shortcut="all"))
+            QueryWorkLogs(
+                person_id="M1",
+                target=QueryTarget(type="person", name="基层一"),
+                range=DateRange(shortcut="all"),
+            )
         )
         self.assertEqual("OK", result["code"])
-        self.assertEqual({"from": "2000-01-01", "to": "2026-11-11"}, result["range"])
-        self.assertEqual(date(2000, 1, 1), query_module.ALL_TIME_START)
+        self.assertEqual({"from": "2026-11-01", "to": "2026-11-11"}, result["range"])
+        self.assertEqual(11, result["summary"]["days"])
+        self.assertEqual(1, result["summary"]["submitted"])
+        self.assertEqual(10, result["summary"]["missing"])
+
+    def test_shortcut_all_without_config_starts_at_the_first_record(self):
+        # 没配启用日就退回数据驱动：从最早一条记录算起，不从 2000 年算起。
+        service = build_query_service(logs=[submitted_log("L-a", date(2026, 11, 3))])
+        result = service.query(
+            QueryWorkLogs(
+                person_id="M1",
+                target=QueryTarget(type="person", name="基层一"),
+                range=DateRange(shortcut="all"),
+            )
+        )
+        self.assertEqual("OK", result["code"])
+        self.assertEqual({"from": "2026-11-03", "to": "2026-11-11"}, result["range"])
+        self.assertEqual(9, result["summary"]["days"])
+        self.assertEqual(1, result["summary"]["submitted"])
+        self.assertEqual(8, result["summary"]["missing"])
+
+    def test_shortcut_all_before_the_system_starts_is_empty_not_an_error(self):
+        # 启用日还没到：没有应交的区间，不该报错。
+        service = build_query_service(start_date=date(2026, 12, 8))
+        result = service.query(
+            QueryWorkLogs(
+                person_id="M1",
+                target=QueryTarget(type="person", name="基层一"),
+                range=DateRange(shortcut="all"),
+            )
+        )
+        self.assertEqual("OK", result["code"])
+        self.assertEqual(0, result["summary"]["days"])
+        self.assertEqual(0, result["summary"]["missing"])
+        self.assertEqual([], result["items"])
+
+    def test_explicit_range_is_not_affected_by_the_system_start(self):
+        service = build_query_service(start_date=date(2026, 11, 1))
+        result = service.query(
+            QueryWorkLogs(
+                person_id="M1",
+                target=QueryTarget(type="person", name="基层一"),
+                range=DateRange(from_=date(2026, 10, 1), to=date(2026, 10, 31)),
+            )
+        )
+        self.assertEqual("OK", result["code"])
+        self.assertEqual({"from": "2026-10-01", "to": "2026-10-31"}, result["range"])
+
+    def test_shortcut_all_covers_history(self):
+        # 「所有时间」= 从系统启用日（或最早记录）到今天，不是从 2000 年。
+        service = build_query_service(logs=[submitted_log("L-a", date(2026, 11, 3))])
+        result = service.query(
+            QueryWorkLogs(
+                person_id="M1",
+                target=QueryTarget(type="person", name="基层一"),
+                range=DateRange(shortcut="all"),
+            )
+        )
+        self.assertEqual("OK", result["code"])
+        self.assertEqual({"from": "2026-11-03", "to": "2026-11-11"}, result["range"])
+        self.assertEqual(1, len(result["items"]))
 
     def test_unknown_shortcut_is_range_invalid(self):
         service = build_query_service()
@@ -701,7 +769,13 @@ class WorkLogQueryServiceTests(unittest.TestCase):
             ),
             snapshots=snapshots,
         )
-        service.query(QueryWorkLogs(person_id="M1", range=DateRange(shortcut="all")))
+        service.query(
+            QueryWorkLogs(
+                person_id="M1",
+                target=QueryTarget(type="person", name="基层一"),
+                range=DateRange(shortcut="all"),
+            )
+        )
         self.assertEqual(
             [
                 (date(2026, 11, 9), date(2026, 11, 9)),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from datetime import date
 from unittest import mock
 
 from recordhub.composition.settings import AppSettings
@@ -25,6 +26,23 @@ WECOM_ENV = {
     "RECORDHUB_WECOM_ADMIN_ACCOUNT": "corp-b",
     "RECORDHUB_WECOM_ADMIN_USERID": "boss",
 }
+
+
+class StartDateSettingsTests(unittest.TestCase):
+    def test_start_date_is_parsed(self):
+        with mock.patch.dict(os.environ, {**ENV, "RECORDHUB_START_DATE": "2026-12-08"}, clear=True):
+            settings = AppSettings.from_env()
+        self.assertEqual(date(2026, 12, 8), settings.start_date)
+
+    def test_missing_start_date_means_data_driven(self):
+        with mock.patch.dict(os.environ, dict(ENV), clear=True):
+            settings = AppSettings.from_env()
+        self.assertIsNone(settings.start_date)
+
+    def test_invalid_start_date_fails_fast(self):
+        with mock.patch.dict(os.environ, {**ENV, "RECORDHUB_START_DATE": "2026/12/08"}, clear=True):
+            with self.assertRaises(ValueError):
+                AppSettings.from_env()
 
 
 class WecomSettingsTests(unittest.TestCase):

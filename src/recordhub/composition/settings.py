@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from recordhub.external.llm.settings import DeepSeekSettings
@@ -105,6 +106,17 @@ def _wecom_settings_from_env() -> WecomSettings | None:
     )
 
 
+def _optional_date(name: str) -> date | None:
+    """读取可选的日期配置（YYYY-MM-DD）；留空表示不启用。"""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} 不是合法日期（YYYY-MM-DD）：{raw}") from exc
+
+
 def load_env_file(path: str | Path = ".env", *, override: bool = False) -> None:
     """Load a dependency-free .env file into the process environment."""
     env_path = Path(path)
@@ -141,6 +153,9 @@ class AppSettings:
     llm_retry_limit: int = 3
     # 已完成快照保留天数；周期分析可以从正式日志表重建材料。
     snapshot_retention_days: int = 2
+    # 系统正式启用日（YYYY-MM-DD）。留空则「所有时间」从最早一条记录算起；
+    # 配了则启用日之前不算应交日志的天数。
+    start_date: date | None = None
     # 未完成的日期：超过多少天发管理员告警、超过多少天连状态文件一起清理。
     # 已完成的状态按 snapshot_retention_days 回收，未完成的只能靠这两档兜底。
     stale_incomplete_alert_days: int = 3
@@ -204,6 +219,7 @@ class AppSettings:
             snapshot_retention_days=_positive_int(
                 "RECORDHUB_SNAPSHOT_RETENTION_DAYS", 2
             ),
+            start_date=_optional_date("RECORDHUB_START_DATE"),
             stale_incomplete_alert_days=_positive_int(
                 "RECORDHUB_STALE_INCOMPLETE_ALERT_DAYS", 3
             ),
