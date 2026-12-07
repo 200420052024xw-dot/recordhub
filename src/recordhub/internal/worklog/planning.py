@@ -88,13 +88,14 @@ def plan_worklog_day(scheduled_day: date, policy: WorkLogPolicy) -> list[Appoint
             )
         )
     if policy.finalize_chain_at:
+        # 定稿链在审核截止之后才启动，要活到当天结束，不能拿截止时间当过期时间。
         plans.append(
             AppointmentPlan(
                 key=f"worklog.finalize:{target}",
                 action="worklog.finalize_day",
                 payload=payload,
                 due_at=_moment(scheduled_day, policy.finalize_chain_at),
-                expires_at=cutoff or end,
+                expires_at=end,
             )
         )
     if policy.report_notify_at:

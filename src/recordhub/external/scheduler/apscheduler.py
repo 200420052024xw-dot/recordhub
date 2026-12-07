@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
@@ -9,6 +10,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from recordhub.external.scheduler.appointments import AppointmentDispatcher
 from recordhub.internal.kernel import AppointmentPlan
+
+logger = logging.getLogger(__name__)
 
 
 class SchedulerAdapter:
@@ -20,12 +23,19 @@ class SchedulerAdapter:
         planner: Callable[[date], list[AppointmentPlan]],
         handler: Callable[[str, dict[str, object]], None],
     ) -> None:
+        self.journal = journal
         self.dispatcher = AppointmentDispatcher(journal, handler)
         self.planner = planner
         self.timezone = ZoneInfo(timezone)
         self.scheduler = BackgroundScheduler(timezone=timezone)
 
     def start(self) -> None:
+        # 当天的预约只在 0 点登记一次；白天上线或重启会错过，启动时先补排一次。
+        # 补排失败不挡着网站启动：记下日志，等 0 点的例行登记再试。
+        try:
+            self.plan_day()
+        except Exception:
+            logger.exception("启动时补排当天预约失败")
         self.scheduler.add_job(
             self.plan_day,
             "cron",

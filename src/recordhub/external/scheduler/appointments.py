@@ -7,8 +7,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from recordhub.external.clock import SystemClock
 from recordhub.external.persistence.mysql_organization import MySqlConnection
-from recordhub.internal.kernel import AppointmentPlan
+from recordhub.internal.kernel import AppointmentPlan, Clock
 
 
 Handler = Callable[[str, dict[str, object]], None]
@@ -44,10 +45,12 @@ class AppointmentJournal:
         )
 
     def due(self, now: datetime) -> list[dict[str, Any]]:
-        return self.connection.query(
-            "SELECT * FROM appointments WHERE status='pending' AND due_at <= %s "
-            "ORDER BY due_at",
-            (now.isoformat(),),
+        """到期按时间先后比，不按字符串比：due_at 是 VARCHAR，存的是带时区的 ISO 串。"""
+        rows = self.connection.query("SELECT * FROM appointments WHERE status='pending'")
+        moments = {row["key"]: datetime.fromisoformat(row["due_at"]) for row in rows}
+        return sorted(
+            (row for row in rows if moments[row["key"]] <= now),
+            key=lambda row: moments[row["key"]],
         )
 
     def mark(self, key: str, status: str, *, error: str | None = None) -> None:
@@ -58,9 +61,10 @@ class AppointmentJournal:
         )
 
     def retry(self, key: str, due_at: datetime) -> None:
+        # 这次失败要计入 attempts，否则 retry_limit 永远数不到，任务会无限重试。
         self.connection.execute(
-            "UPDATE appointments SET status='pending', due_at=%s, updated_at=%s "
-            "WHERE `key`=%s",
+            "UPDATE appointments SET status='pending', due_at=%s, attempts=attempts+1, "
+            "updated_at=%s WHERE `key`=%s",
             (due_at.isoformat(), datetime.now(UTC).isoformat(), key),
         )
 
@@ -80,14 +84,16 @@ class AppointmentDispatcher:
         *,
         retry_minutes: int = 60,
         retry_limit: int = 3,
+        clock: Clock | None = None,
     ) -> None:
         self.journal = journal
         self.handler = handler
         self.retry_minutes = retry_minutes
         self.retry_limit = retry_limit
+        self.clock = clock or SystemClock()
 
     def dispatch(self) -> None:
-        now = datetime.now(UTC)
+        now = self.clock.now()
         for row in self.journal.due(now):
             expires_at = row["expires_at"]
             if expires_at and datetime.fromisoformat(expires_at) <= now:
