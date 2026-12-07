@@ -181,6 +181,29 @@ class AppointmentDueTests(unittest.TestCase):
 
 
 class AppointmentRetryTests(unittest.TestCase):
+    def test_failing_appointment_is_logged(self):
+        # 派发失败必须留下日志：否则线上只能靠查调度表才知道出过错。
+        clock = MutableClock(datetime(2026, 12, 8, 0, 0, tzinfo=UTC))
+        connection = FakeConnection()
+        journal = AppointmentJournal(connection)
+        journal.book(
+            AppointmentPlan(
+                key="periodic.generate:stage:2026-12-08",
+                action="periodic.generate",
+                payload={},
+                due_at=clock.now() - timedelta(minutes=1),
+            )
+        )
+
+        def failing(action, payload):
+            raise RuntimeError("boom")
+
+        dispatcher = AppointmentDispatcher(journal, failing, clock=clock)
+        with self.assertLogs("recordhub.external.scheduler.appointments", level="ERROR") as captured:
+            dispatcher.dispatch()
+        self.assertTrue(any("periodic.generate" in line for line in captured.output))
+        self.assertTrue(any("boom" in line for line in captured.output))
+
     def test_failing_appointment_stops_after_the_retry_limit(self):
         # 没有过期时间的任务一旦永久失败，不能每小时无限重试下去。
         clock = MutableClock(datetime(2026, 12, 8, 0, 0, tzinfo=UTC))

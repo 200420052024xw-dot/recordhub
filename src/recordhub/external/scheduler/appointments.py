@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -10,6 +11,8 @@ from typing import Any
 from recordhub.external.clock import SystemClock
 from recordhub.external.persistence.mysql_organization import MySqlConnection
 from recordhub.internal.kernel import AppointmentPlan, Clock
+
+logger = logging.getLogger(__name__)
 
 
 Handler = Callable[[str, dict[str, object]], None]
@@ -104,6 +107,12 @@ class AppointmentDispatcher:
                 self.handler(row["action"], payload)
             except Exception as exc:
                 attempts = int(row["attempts"]) + 1
+                # 派发失败必须留痕，否则线上只能靠查调度表才知道出过错。
+                logger.error(
+                    "调度任务执行失败 action=%s key=%s attempts=%s error=%s",
+                    row["action"], row["key"], attempts, exc,
+                    exc_info=True,
+                )
                 if attempts <= self.retry_limit:
                     self.journal.retry(
                         row["key"],
